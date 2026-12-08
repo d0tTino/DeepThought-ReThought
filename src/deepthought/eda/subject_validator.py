@@ -10,6 +10,7 @@ from typing import Any, Iterable
 import yaml
 
 from deepthought.eda.contracts import CanonicalSubjects, SubjectCanonicals, to_canonical_subject
+from deepthought.eda.contracts.subject_registry import get_subject_metadata
 
 
 @dataclass(frozen=True)
@@ -41,22 +42,93 @@ def _resolve_event_subject(value: Any) -> str | None:
     return value
 
 
+def _binding_violations(entry: Any, location: str) -> list[SubjectViolation]:
+    if not isinstance(entry, dict):
+        return [SubjectViolation(location, "", "", "binding must be a mapping")]
+    violations: list[SubjectViolation] = []
+    resolved: dict[str, str] = {}
+    for field in ("canonical_subject", "event_subject"):
+        if field not in entry:
+            continue
+        value = entry[field]
+        subject = _resolve_event_subject(value) if field == "event_subject" else value
+        field_location = f"{location}.{field}"
+        if not isinstance(subject, str) or not subject:
+            violations.append(
+                SubjectViolation(field_location, "", "", "invalid subject reference")
+            )
+            continue
+        metadata = get_subject_metadata(subject)
+        canonical = metadata.canonical if metadata else subject
+        if not is_canonical_subject(subject):
+            violations.append(
+                SubjectViolation(
+                    field_location, subject, canonical, "non-canonical binding subject"
+                )
+            )
+            continue
+        resolved[field] = subject
+    if not any(field in entry for field in ("canonical_subject", "event_subject")):
+        violations.append(SubjectViolation(location, "", "", "missing subject"))
+    explicit = resolved.get("canonical_subject")
+    symbolic = resolved.get("event_subject")
+    if explicit and symbolic and explicit != symbolic:
+        violations.append(
+            SubjectViolation(location, symbolic, explicit, "binding subjects disagree")
+        )
+    expected = explicit or symbolic or ""
+    aliases = entry.get("legacy_aliases", [])
+    if not isinstance(aliases, list):
+        violations.append(
+            SubjectViolation(f"{location}.legacy_aliases", "", expected, "aliases must be a list")
+        )
+        return violations
+    seen: set[str] = set()
+    for index, alias in enumerate(aliases):
+        alias_location = f"{location}.legacy_aliases[{index}]"
+        metadata = get_subject_metadata(alias) if isinstance(alias, str) else None
+        if not metadata or metadata.canonical == alias or metadata.canonical != expected:
+            violations.append(
+                SubjectViolation(
+                    alias_location, alias if isinstance(alias, str) else "",
+                    expected, "alias does not map to binding subject",
+                )
+            )
+        elif alias in seen:
+            violations.append(
+                SubjectViolation(alias_location, alias, expected, "duplicate legacy alias")
+            )
+        if isinstance(alias, str):
+            seen.add(alias)
+    return violations
+
+
 def validate_service_bindings(config: str | Path | dict[str, Any]) -> list[SubjectViolation]:
     if isinstance(config, (str, Path)):
         data = yaml.safe_load(Path(config).read_text(encoding="utf-8"))
     else:
         data = config
+    if not isinstance(data, dict):
+        return [SubjectViolation("service_bindings", "", "", "configuration must be a mapping")]
+    bindings = data.get("service_bindings", {})
+    if not isinstance(bindings, dict):
+        return [SubjectViolation("service_bindings", "", "", "service bindings must be a mapping")]
     violations: list[SubjectViolation] = []
-    for service, binding in (data.get("service_bindings") or {}).items():
+    for service, binding in bindings.items():
+        if not isinstance(binding, dict):
+            violations.append(
+                SubjectViolation(str(service), "", "", "service binding must be a mapping")
+            )
+            continue
         for direction in ("subscribe", "publish"):
-            for idx, entry in enumerate(binding.get(direction) or []):
-                subject = _resolve_event_subject(entry.get("canonical_subject") or entry.get("event_subject"))
-                if subject is None:
-                    violations.append(SubjectViolation(f"{service}.{direction}[{idx}]", "", "", "missing subject"))
-                    continue
-                canonical = to_canonical_subject(subject)
-                if subject != canonical or not is_canonical_subject(subject):
-                    violations.append(SubjectViolation(f"{service}.{direction}[{idx}]", subject, canonical, "non-canonical binding subject"))
+            entries = binding.get(direction, [])
+            if not isinstance(entries, list):
+                violations.append(
+                    SubjectViolation(f"{service}.{direction}", "", "", "bindings must be a list")
+                )
+                continue
+            for idx, entry in enumerate(entries):
+                violations.extend(_binding_violations(entry, f"{service}.{direction}[{idx}]"))
     return violations
 
 
