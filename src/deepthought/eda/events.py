@@ -158,6 +158,7 @@ class InputReceivedPayload(EventPayload):
     attachments: Optional[list[AttachmentDescriptor]] = None
     conversation_window: list[Dict[str, Any]] = field(default_factory=list)
     recent_turn_summary: Optional[str] = None
+    discord_origin: bool = False
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "InputReceivedPayload":
@@ -176,6 +177,7 @@ class InputReceivedPayload(EventPayload):
             "reference_message_id": data.get("reference_message_id"),
             "thread_id": data.get("thread_id"),
             "recent_turn_summary": data.get("recent_turn_summary"),
+            "discord_origin": data.get("discord_origin") is True,
         }
         conversation_window = data.get("conversation_window")
         normalized["conversation_window"] = conversation_window if isinstance(conversation_window, list) else []

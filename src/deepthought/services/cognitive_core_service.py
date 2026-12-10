@@ -620,7 +620,7 @@ class CognitiveCoreService(BaseService):
             logger.info("CognitiveCoreService received input %s", input_id)
 
             resolved_user_id = enriched.resolved_user_id
-            scoped = requires_channel_scope(decoded_payload)
+            scoped = requires_channel_scope(decoded_payload) or channel_id is not None
             memory_key = (
                 channel_memory_key(channel_id, author_id or user_id)
                 if scoped else resolved_user_id

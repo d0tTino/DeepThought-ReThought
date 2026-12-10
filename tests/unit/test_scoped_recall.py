@@ -39,7 +39,8 @@ def test_recall_deduplicates_and_keeps_conflicting_statements():
     )
     assert len(snippets) == 2
     assert len(evidence) == 2
-    assert "coffee" in snippets[0]
+    assert any("coffee" in snippet for snippet in snippets)
+    assert any("tea" in snippet for snippet in snippets)
 
 
 def test_recall_no_scope_returns_nothing():

@@ -386,6 +386,7 @@ class ContextAssemblerService:
             "author_id": payload.get("author_id"),
             "channel_id": payload.get("channel_id"),
             "guild_id": payload.get("guild_id"),
+            "discord_origin": payload.get("discord_origin") is True,
             "message_id": payload.get("message_id"),
             "thread_id": payload.get("thread_id"),
             "conversation_window": payload.get("conversation_window"),

@@ -194,6 +194,7 @@ class DiscordGatewayService(BaseService):
 
         return InputReceivedPayload(
             user_input=user_text,
+            discord_origin=True,
             input_id=str(uuid.uuid4()),
             timestamp=datetime.now(timezone.utc).isoformat(),
             message_id=(str(getattr(message, "id", "")) if getattr(message, "id", None) is not None else None),
