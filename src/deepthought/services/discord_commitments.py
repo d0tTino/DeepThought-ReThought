@@ -1,20 +1,22 @@
-"""Durable, owner-and-channel-scoped commitments. No autonomous execution."""
+"""Durable, owner-and-channel-scoped commitments and authorized local jobs."""
 from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
 from .memory_scope import channel_memory_key
 from .commitment_execution import EXECUTION_SCHEMA, plan_review, run_review, result_review
+from .commitment_worker import QUEUE_SCHEMA, queue_review, job_state, cancel_job, process_due_job, history
 
 MAX_OPEN = 10
 MAX_TITLE = 120
 USAGE = (
     "Commitment commands: add <description>, list, status <ID>, "
     "done <ID>, cancel <ID>, plan <ID> review, run <ID> <PLAN_ID>, "
-    "result <ID>. Prefix each with commitment:."
+    "queue <ID> <PLAN_ID>, history <ID>, result <ID>. Prefix each with commitment:."
 )
 
 
@@ -76,7 +78,7 @@ class CommitmentStore:
         command = _strip_mention(text).split(":", 1)[1].strip()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
@@ -91,6 +93,16 @@ class CommitmentStore:
                     (scope, message_id, response),
                 )
                 return response
+
+    def work_once(self, *, now: float | None = None) -> bool:
+        """Advance one authorized job; atomic rollback makes interrupted work recoverable."""
+        if not self.path.exists():
+            return False
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                return process_due_job(db, time.time() if now is None else now)
 
     @staticmethod
     def _apply(db: sqlite3.Connection, scope: str, message_id: str, command: str) -> str:
@@ -135,7 +147,7 @@ class CommitmentStore:
                 result += line + "\n"
             return result.rstrip()
 
-        if action in {"plan", "run", "result"}:
+        if action in {"plan", "run", "queue", "history", "result"}:
             return CommitmentStore._execute_plan_command(db, scope, message_id, action, argument)
 
         if action not in {"status", "done", "cancel"} or not _snowflake(argument):
@@ -158,7 +170,8 @@ class CommitmentStore:
             "UPDATE commitments SET status=?, closed_by=? WHERE scope=? AND task_id=? AND status='open'",
             (target, message_id, scope, argument),
         )
-        return f"Commitment {argument} marked {target} at your request. No execution was performed."
+        cancel_job(db, scope, argument, time.time())
+        return f"Commitment {argument} marked {target} at your request. No execution was performed by this command."
 
 
     @staticmethod
@@ -166,7 +179,7 @@ class CommitmentStore:
         db: sqlite3.Connection, scope: str, message_id: str, action: str, argument: str,
     ) -> str:
         args = argument.split()
-        expected_count = 1 if action == "result" else 2
+        expected_count = 1 if action in {"result", "history"} else 2
         if len(args) != expected_count or not _snowflake(args[0]):
             return USAGE
         task_id = args[0]
@@ -176,7 +189,12 @@ class CommitmentStore:
         ).fetchone()
         if not row:
             return "No commitment with that ID belongs to you in this channel."
+        if action == "history":
+            return history(db, scope, task_id)
         if action == "result":
+            state = job_state(db, scope, task_id)
+            if state and state != "verified":
+                return f"Worker job is {state}; no verified result exists."
             header, items = result_review(db, scope, task_id)
             output = header
             for index, item in enumerate(items):
@@ -196,4 +214,9 @@ class CommitmentStore:
             return plan_review(db, scope, task_id, message_id)
         if not _snowflake(args[1]):
             return USAGE
+        if action == "queue":
+            return queue_review(db, scope, task_id, args[1], message_id, time.time())
+        state = job_state(db, scope, task_id)
+        if state:
+            return f"Worker job is {state}; use commitment: history {task_id}."
         return run_review(db, scope, task_id, args[1], message_id)

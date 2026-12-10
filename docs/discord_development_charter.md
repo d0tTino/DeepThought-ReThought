@@ -169,3 +169,28 @@ model-generated permissions are included. Failures roll back the transaction;
 a new authorized command can retry. Durable failure attempts, plan revision,
 other executable capabilities and external side-effect reconciliation remain
 future work.
+
+
+## Checkpoint 11: durable authorized worker
+
+`commitment: queue <ID> <PLAN_ID>` authorizes the exact review plan for the
+persistent worker instead of executing in the command handler. The gateway
+starts a single polling task after its subscriptions are ready, processes at
+most one due job every two seconds, and waits for an in-flight local
+transaction during shutdown. `commitment: history <ID>` reports the
+owner/channel-local job state, attempt count and events. `result` withholds
+results until a job is verified. Synchronous runs cannot bypass queued jobs.
+Closing the parent cancels an outstanding job atomically.
+
+The existing execution table is unchanged; new job/event tables migrate
+existing SQLite stores additively. Each attempt uses a savepoint, records
+failure/retry state on rollback, and retries at most three times (2s and
+10s backoff, plus polling). Execution, evidence, state and history commit
+atomically; a process death before commit rolls back the entire attempt,
+allowing recovery after restart. Concurrent workers serialize through
+BEGIN IMMEDIATE. This guarantees a single committed result, not exactly-once
+external effects. A crash before commit leaves no durable attempt event.
+Only local read-only review is allowed; no external calls, proactive Discord
+notifications or autonomous plan creation. Failed jobs are terminal in this
+version. Users inspect progress explicitly; completion is not claimed until
+a verified result exists.

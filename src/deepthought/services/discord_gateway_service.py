@@ -168,6 +168,8 @@ class DiscordGatewayService(BaseService):
         self._commitments = commitment_store or CommitmentStore(
             os.getenv("DISCORD_COMMITMENTS_DB", "data/discord_commitments.sqlite3")
         )
+        self._commitment_worker_task: asyncio.Task[None] | None = None
+        self._commitment_worker_stop = asyncio.Event()
         self._pending_routes: dict[str, _PendingRoute] = {}
         self._message_input_index: dict[str, str] = {}
         self._interaction_policy = interaction_policy or HumanInteractionPolicy()
@@ -197,6 +199,35 @@ class DiscordGatewayService(BaseService):
             durable=durable_name,
             use_jetstream=True,
         )
+
+    async def start(self) -> bool:
+        started = await super().start()
+        if started and (self._commitment_worker_task is None or self._commitment_worker_task.done()):
+            self._commitment_worker_stop.clear()
+            self._commitment_worker_task = asyncio.create_task(self._run_commitment_worker())
+        return started
+
+    async def stop(self) -> None:
+        self._commitment_worker_stop.set()
+        try:
+            if self._commitment_worker_task is not None:
+                await self._commitment_worker_task
+                self._commitment_worker_task = None
+        finally:
+            await super().stop()
+
+    async def _run_commitment_worker(self) -> None:
+        # Only atomic, local jobs are supported. Await the current transaction
+        # during shutdown; never interrupt a thread and assume it stopped.
+        while not self._commitment_worker_stop.is_set():
+            try:
+                await asyncio.to_thread(self._commitments.work_once)
+            except Exception:
+                logger.exception("Commitment worker iteration failed")
+            try:
+                await asyncio.wait_for(self._commitment_worker_stop.wait(), timeout=2.0)
+            except TimeoutError:
+                pass
 
     @staticmethod
     def build_input_payload(message: Any, text: str | None = None) -> InputReceivedPayload:

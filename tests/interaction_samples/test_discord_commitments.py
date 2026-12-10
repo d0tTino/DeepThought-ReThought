@@ -118,5 +118,89 @@ class CommitmentTests(unittest.TestCase):
         self.assertIn("Verified report", self.command("commitment: result 10", 29))
 
 
+    def test_queued_execution_survives_restart_and_records_history(self):
+        import time
+        self.command("commitment: add Review", 10)
+        self.command("commitment: plan 10 review", 11)
+        self.assertIn("predates", self.command("commitment: queue 10 11", 9))
+        self.assertIn("No matching plan", self.command("commitment: queue 10 99", 12))
+        self.assertIn("authorized and queued", self.command("commitment: queue 10 11", 13))
+        self.assertIn("queued; no verified result", self.command("commitment: result 10", 14))
+        self.assertIn("Worker job is queued", self.command("commitment: run 10 11", 15))
+        self.store = CommitmentStore(self.path)
+        self.assertTrue(self.store.work_once(now=time.time() + 1))
+        self.assertFalse(self.store.work_once(now=time.time() + 100))
+        self.assertIn("Verified report", self.command("commitment: result 10", 16))
+        history = self.command("commitment: history 10", 17)
+        self.assertIn("Attempts: 1/3", history)
+        self.assertIn("Attempt 1: verified", history)
+        self.assertIn("Status: open", self.command("commitment: status 10", 18))
+
+    def test_queue_cancellation_and_cross_scope_authorization(self):
+        import time
+        self.command("commitment: add Review", 10)
+        self.command("commitment: plan 10 review", 11)
+        self.assertIn("No commitment", self.command("commitment: queue 10 11", 12, author_id="bob"))
+        self.assertIn("authorized and queued", self.command("commitment: queue 10 11", 13))
+        self.assertIn("No commitment", self.command("commitment: history 10", 14, channel_id="dm"))
+        self.command("commitment: cancel 10", 15)
+        self.assertFalse(self.store.work_once(now=time.time() + 100))
+        self.assertIn("Worker job: cancelled", self.command("commitment: history 10", 16))
+        self.assertIn("cancelled; no verified result", self.command("commitment: result 10", 17))
+
+    def test_worker_failure_is_bounded_and_transactionally_rolled_back(self):
+        import sqlite3
+        import time
+        from unittest.mock import patch
+        self.command("commitment: add Review", 10)
+        self.command("commitment: plan 10 review", 11)
+        self.command("commitment: queue 10 11", 12)
+        def broken(db, scope, task_id, plan_id, run_id):
+            db.execute("UPDATE commitment_executions SET state='verified' WHERE scope=? AND task_id=?",
+                       (scope, task_id))
+            raise RuntimeError("simulated failure")
+        now = time.time() + 1
+        with patch("services.commitment_worker.run_review", side_effect=broken):
+            self.assertTrue(self.store.work_once(now=now))
+            self.assertFalse(self.store.work_once(now=now + 1))
+            self.assertTrue(self.store.work_once(now=now + 2))
+            self.assertFalse(self.store.work_once(now=now + 11))
+            self.assertTrue(self.store.work_once(now=now + 12))
+            self.assertFalse(self.store.work_once(now=now + 100))
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT state FROM commitment_executions").fetchone()[0], "planned")
+        history = self.command("commitment: history 10", 13)
+        self.assertIn("Worker job: failed", history)
+        self.assertIn("Attempts: 3/3", history)
+        self.assertIn("failed; no verified result", self.command("commitment: result 10", 14))
+
+    def test_concurrent_workers_commit_at_most_one_execution(self):
+        import time
+        self.command("commitment: add Review", 10)
+        self.command("commitment: plan 10 review", 11)
+        self.command("commitment: queue 10 11", 12)
+        now = time.time() + 1
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            processed = list(pool.map(lambda _: self.store.work_once(now=now), range(8)))
+        self.assertEqual(sum(processed), 1)
+        self.assertIn("Attempts: 1/3", self.command("commitment: history 10", 13))
+
+    def test_interrupted_transaction_leaves_job_recoverable(self):
+        import sqlite3
+        import time
+        from services.commitment_worker import process_due_job
+        self.command("commitment: add Review", 10)
+        self.command("commitment: plan 10 review", 11)
+        self.command("commitment: queue 10 11", 12)
+        now = time.time() + 1
+        db = sqlite3.connect(self.path)
+        db.execute("BEGIN IMMEDIATE")
+        self.assertTrue(process_due_job(db, now))
+        db.close()  # simulate death before commit
+        self.assertIn("queued; no verified result", self.command("commitment: result 10", 13))
+        self.assertTrue(CommitmentStore(self.path).work_once(now=now + 1))
+        self.assertIn("Verified report", self.command("commitment: result 10", 14))
+
+
 if __name__ == "__main__":
     unittest.main()
