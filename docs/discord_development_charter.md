@@ -300,3 +300,25 @@ URL, credential use, file access, or autonomous external tool calls.
 Failures and interrupted requests require an explicit new request.
 This is a source metadata observation, not verified code quality or
 independent factual assessment. Tests use synthetic API responses.
+
+
+## Checkpoint 17: commit-pinned investigations
+
+With research and planning enabled, a verified private DM can send
+`commitment: investigate <ID> <owner/repo> <40-character commit SHA> <path> | <question>`.
+The tool confirms public repository identity and fetches only the explicitly
+selected file from the fixed GitHub contents endpoint at the pinned commit.
+UTF-8 regular file only, 12 KiB/200 lines, 64 KiB response caps, no redirects
+or credentials. Git blob SHA and size are recomputed before model analysis.
+The configured planner receives the question and bounded numbered file
+content, not Discord identity or other context. It returns a tentative
+supported/contradicted/inconclusive verdict, up to three exact line quotes,
+interpretations, and one unresolved question. Every citation is checked
+against the saved source, and unsupported definite verdicts are rejected.
+`commitment: investigation <ID>` retrieves the persisted result; malformed
+analysis preserves the source snapshot but does not assert a conclusion.
+Citation existence is not logical entailment or a whole-repository audit.
+Latest-request ordering and parent closure prevent stale writes.
+Synthetic tests cover data boundaries and persistence; live HTTP/model
+quality is not yet established. Hosted CI change detection drops unnecessary
+pip caching after its post-action failure blocked dependent jobs.

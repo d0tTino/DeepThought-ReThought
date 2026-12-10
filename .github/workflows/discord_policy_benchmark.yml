@@ -32,6 +32,8 @@ jobs:
         run: python -I tests/interaction_samples/test_commitment_semantic_planning.py
       - name: Test public repository research boundaries
         run: python -I tests/interaction_samples/test_commitment_research.py
+      - name: Test commit-pinned investigations and citation validation
+        run: python -I tests/interaction_samples/test_commitment_investigation.py
       - name: Export behavioral report
         if: always()
         run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json

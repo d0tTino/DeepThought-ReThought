@@ -27,6 +27,7 @@ from .discord_commitments import CommitmentStore, is_commitment_command
 from .commitment_notifications import verified_private_channel
 from . import commitment_semantic_planning as semantic
 from . import commitment_research as research
+from . import commitment_investigation as investigation
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -362,6 +363,62 @@ class DiscordGatewayService(BaseService):
             has_attachment=bool(payload.attachments),
         )
 
+    async def _investigate_file(self, payload: InputReceivedPayload, reason: str,
+                                private_dm: bool) -> str:
+        if not private_dm or not self._research_enabled or not self._semantic_planner_endpoint:
+            return "File investigation requires a verified private DM and enabled research and planning."
+        if self._research_slots.locked() or self._semantic_planner_slots.locked():
+            return "The investigation tools are busy. Retry with a new command."
+        async with self._research_slots, self._semantic_planner_slots:
+            request = await asyncio.to_thread(
+                self._commitments.begin_investigation, channel_id=payload.channel_id,
+                author_id=payload.author_id, message_id=payload.message_id,
+                text=payload.user_input, private_dm=private_dm, participation_reason=reason,
+            )
+            if request is None:
+                return "No new investigation request was recorded for an open commitment."
+            raw = None
+            analysis = None
+            try:
+                import aiohttp
+
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15),
+                                                  trust_env=False) as session:
+                    headers = {"Accept": "application/vnd.github+json", "User-Agent": "DeepThought-ReThought",
+                               "X-GitHub-Api-Version": "2022-11-28"}
+                    async def get(url: str) -> bytes:
+                        async with session.get(url, headers=headers, allow_redirects=False) as response:
+                            if response.status != 200:
+                                raise ValueError("GitHub source unavailable")
+                            body = bytearray()
+                            async for chunk in response.content.iter_chunked(4096):
+                                body.extend(chunk)
+                                if len(body) > 65536:
+                                    raise ValueError("GitHub response exceeds limit")
+                            return bytes(body)
+                    # Confirm current public identity before fetching the explicitly pinned file.
+                    identity = research.ResearchRequest(request.scope, request.task_id, request.request_id,
+                                                        request.repository)
+                    research.extract(identity, await get(identity.url), datetime.now(timezone.utc).isoformat())
+                    raw = await get(request.url)
+                snapshot = investigation.extract(request, raw)
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+                    async with session.post(self._semantic_planner_endpoint,
+                                            json={"text": investigation.prompt(request, snapshot), "n": 1},
+                                            allow_redirects=False) as response:
+                        if response.status != 200:
+                            raise ValueError("Investigation model unavailable")
+                        body = bytearray()
+                        async for chunk in response.content.iter_chunked(4096):
+                            body.extend(chunk)
+                            if len(body) > 65536:
+                                raise ValueError("Model response exceeds limit")
+                        analysis = semantic.extract_response(bytes(body))
+            except Exception:
+                logger.warning("File investigation did not produce a complete assessment")
+            state = await asyncio.to_thread(self._commitments.finish_investigation, request, raw, analysis)
+            return f"Investigation: {state}. Use commitment: investigation {request.task_id} to inspect the result."
+
     async def _repository_research(self, payload: InputReceivedPayload, reason: str,
                                    private_dm: bool) -> str:
         if not private_dm:
@@ -459,6 +516,10 @@ class DiscordGatewayService(BaseService):
             return
         try:
             private_dm = verified_private_channel(channel, payload.channel_id, payload.author_id)
+            if investigation.parse(payload.user_input):
+                response = await self._investigate_file(payload, reason, private_dm)
+                await channel.send(response)
+                return
             if research.parse_command(payload.user_input):
                 response = await self._repository_research(payload, reason, private_dm)
                 await channel.send(response)
