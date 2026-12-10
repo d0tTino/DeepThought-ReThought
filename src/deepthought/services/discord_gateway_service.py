@@ -24,6 +24,7 @@ from .human_interaction_policy import HumanInteractionPolicy
 from .participation_policy import ParticipationPolicy
 from .discord_preferences import rating_for_emoji
 from .discord_commitments import CommitmentStore, is_commitment_command
+from .commitment_notifications import verified_private_channel
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -222,12 +223,35 @@ class DiscordGatewayService(BaseService):
         while not self._commitment_worker_stop.is_set():
             try:
                 await asyncio.to_thread(self._commitments.work_once)
+                if not self._commitment_worker_stop.is_set():
+                    await self._deliver_commitment_notice()
             except Exception:
                 logger.exception("Commitment worker iteration failed")
             try:
                 await asyncio.wait_for(self._commitment_worker_stop.wait(), timeout=2.0)
             except TimeoutError:
                 pass
+
+    async def _deliver_commitment_notice(self) -> None:
+        client = self._discord_client
+        if client is None or not getattr(client, "is_ready", lambda: False)():
+            return
+        notice = await asyncio.to_thread(self._commitments.claim_notice)
+        if notice is None:
+            return
+        sent_id = None
+        try:
+            channel = client.get_channel(int(notice.channel_id))
+            if channel is None:
+                channel = await asyncio.wait_for(client.fetch_channel(int(notice.channel_id)), timeout=5)
+            if verified_private_channel(channel, notice.channel_id, notice.recipient_id):
+                sent = await asyncio.wait_for(channel.send(notice.content), timeout=10)
+                raw_id = getattr(sent, "id", None)
+                sent_id = str(raw_id) if raw_id is not None else None
+        except Exception:
+            logger.warning("Commitment notification delivery unconfirmed", exc_info=True)
+        finally:
+            await asyncio.to_thread(self._commitments.finish_notice, notice, sent_id)
 
     @staticmethod
     def build_input_payload(message: Any, text: str | None = None) -> InputReceivedPayload:
@@ -343,6 +367,7 @@ class DiscordGatewayService(BaseService):
                 channel_id=payload.channel_id, author_id=payload.author_id,
                 message_id=payload.message_id, text=payload.user_input,
                 participation_reason=reason,
+                private_dm=verified_private_channel(channel, payload.channel_id, payload.author_id),
             )
         except Exception:
             logger.exception("Commitment command could not be verified")

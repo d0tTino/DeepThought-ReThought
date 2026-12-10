@@ -10,13 +10,17 @@ from pathlib import Path
 from .memory_scope import channel_memory_key
 from .commitment_execution import EXECUTION_SCHEMA, plan_review, run_review, result_review
 from .commitment_worker import QUEUE_SCHEMA, queue_review, job_state, cancel_job, process_due_job, history
+from .commitment_notifications import (
+    NOTIFICATION_SCHEMA, Notification, register_notification, suppress_notification,
+    notification_state, claim_notification, finish_notification,
+)
 
 MAX_OPEN = 10
 MAX_TITLE = 120
 USAGE = (
     "Commitment commands: add <description>, list, status <ID>, "
     "done <ID>, cancel <ID>, plan <ID> review, run <ID> <PLAN_ID>, "
-    "queue <ID> <PLAN_ID>, history <ID>, result <ID>. Prefix each with commitment:."
+    "queue <ID> <PLAN_ID> [notify], unwatch <ID>, history <ID>, result <ID>. Prefix each with commitment:."
 )
 
 
@@ -65,6 +69,7 @@ class CommitmentStore:
     def execute(
         self, *, channel_id: str | None, author_id: str | None,
         message_id: str | None, text: str, participation_reason: str,
+        private_dm: bool = False,
     ) -> str | None:
         if not is_commitment_command(text):
             return None
@@ -78,7 +83,7 @@ class CommitmentStore:
         command = _strip_mention(text).split(":", 1)[1].strip()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
@@ -87,7 +92,8 @@ class CommitmentStore:
                 ).fetchone()
                 if previous:
                     return str(previous[0])
-                response = self._apply(db, scope, message_id, command)
+                response = self._apply(db, scope, message_id, command,
+                                       private_dm=private_dm, channel_id=channel_id, author_id=author_id)
                 db.execute(
                     "INSERT INTO commitment_receipts VALUES (?, ?, ?)",
                     (scope, message_id, response),
@@ -99,13 +105,29 @@ class CommitmentStore:
         if not self.path.exists():
             return False
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return process_due_job(db, time.time() if now is None else now)
 
+    def claim_notice(self, *, now: float | None = None) -> Notification | None:
+        if not self.path.exists():
+            return None
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                return claim_notification(db, time.time() if now is None else now)
+
+    def finish_notice(self, notice: Notification, message_id: str | None) -> None:
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            with db:
+                finish_notification(db, notice, message_id)
+
     @staticmethod
-    def _apply(db: sqlite3.Connection, scope: str, message_id: str, command: str) -> str:
+    def _apply(db: sqlite3.Connection, scope: str, message_id: str, command: str,
+               *, private_dm: bool = False, channel_id: str | None = None,
+               author_id: str | None = None) -> str:
         parts = command.split(maxsplit=1)
         if not parts:
             return USAGE
@@ -147,8 +169,11 @@ class CommitmentStore:
                 result += line + "\n"
             return result.rstrip()
 
-        if action in {"plan", "run", "queue", "history", "result"}:
-            return CommitmentStore._execute_plan_command(db, scope, message_id, action, argument)
+        if action in {"plan", "run", "queue", "history", "result", "unwatch"}:
+            return CommitmentStore._execute_plan_command(
+                db, scope, message_id, action, argument,
+                private_dm=private_dm, channel_id=channel_id, author_id=author_id,
+            )
 
         if action not in {"status", "done", "cancel"} or not _snowflake(argument):
             return USAGE
@@ -171,15 +196,22 @@ class CommitmentStore:
             (target, message_id, scope, argument),
         )
         cancel_job(db, scope, argument, time.time())
+        suppress_notification(db, scope, argument)
         return f"Commitment {argument} marked {target} at your request. No execution was performed by this command."
 
 
     @staticmethod
     def _execute_plan_command(
         db: sqlite3.Connection, scope: str, message_id: str, action: str, argument: str,
+        *, private_dm: bool = False, channel_id: str | None = None, author_id: str | None = None,
     ) -> str:
         args = argument.split()
-        expected_count = 1 if action in {"result", "history"} else 2
+        notify = action == "queue" and len(args) == 3 and args[2].casefold() == "notify"
+        if notify:
+            if not private_dm or not channel_id or not author_id:
+                return "Proactive notifications are available only in your verified one-to-one DM with the bot."
+            args = args[:2]
+        expected_count = 1 if action in {"result", "history", "unwatch"} else 2
         if len(args) != expected_count or not _snowflake(args[0]):
             return USAGE
         task_id = args[0]
@@ -189,8 +221,14 @@ class CommitmentStore:
         ).fetchone()
         if not row:
             return "No commitment with that ID belongs to you in this channel."
+        if action == "unwatch":
+            if (len(message_id), message_id) <= (len(task_id), task_id):
+                return "This command predates the commitment; no change made."
+            return suppress_notification(db, scope, task_id)
         if action == "history":
-            return history(db, scope, task_id)
+            state = notification_state(db, scope, task_id)
+            label = "attempted (delivery unconfirmed)" if state == "attempted" else state
+            return history(db, scope, task_id) + f"\nNotification: {label or 'not requested'}."
         if action == "result":
             state = job_state(db, scope, task_id)
             if state and state != "verified":
@@ -215,7 +253,17 @@ class CommitmentStore:
         if not _snowflake(args[1]):
             return USAGE
         if action == "queue":
-            return queue_review(db, scope, task_id, args[1], message_id, time.time())
+            response = queue_review(db, scope, task_id, args[1], message_id, time.time())
+            if notify:
+                row = db.execute(
+                    "SELECT authorization_id FROM commitment_jobs WHERE scope=? AND task_id=?",
+                    (scope, task_id),
+                ).fetchone()
+                if row and row[0] == message_id:
+                    assert channel_id and author_id
+                    register_notification(db, scope, task_id, channel_id, author_id)
+                    response += " One private outcome notification requested."
+            return response
         state = job_state(db, scope, task_id)
         if state:
             return f"Worker job is {state}; use commitment: history {task_id}."

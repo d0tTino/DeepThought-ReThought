@@ -194,3 +194,27 @@ Only local read-only review is allowed; no external calls, proactive Discord
 notifications or autonomous plan creation. Failed jobs are terminal in this
 version. Users inspect progress explicitly; completion is not claimed until
 a verified result exists.
+
+
+## Checkpoint 12: bounded, opt-in proactive outcome notifications
+
+In a verified one-to-one DM, `commitment: queue <ID> <PLAN_ID> notify`
+requests a single private outcome notification in addition to authorizing
+the job. No notification is enabled by default. The worker claims only
+verified or terminal failed jobs, rechecks saved evidence before reporting
+success, and limits claims to one per DM per minute. Outcomes older than
+24 hours, closed commitments and invalid evidence are suppressed. The
+gateway must be ready and verifies the actual DM channel and recipient
+before sending; it does not open new DMs or send to public/group channels.
+Notices disclose only task ID and outcome; the report remains available
+on request. `commitment: unwatch <ID>` revokes a waiting notification,
+and history displays delivery state.
+
+The claim commits before external I/O. Concurrent workers cannot claim the
+same notice, and an interrupted or unconfirmed send is never retried
+automatically. This trades possible missed notifications for reduced
+duplicate risk; it is not exactly-once Discord delivery. A claim already
+in progress may complete after unwatch or cancellation. A process death
+before acknowledgment leaves the state attempted (delivery unconfirmed).
+This is event-triggered initiative, not autonomous opportunity discovery
+or a general notification service.
