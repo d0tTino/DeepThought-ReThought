@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Static syntax check of Python source
+        run: python -m compileall -q src/deepthought/services src/deepthought/runtime src/deepthought/modules/llm_remote.py
       - name: Evaluate deterministic conversational behavior
         run: python -I tools/discord_policy_eval.py
       - name: Test scoped preference and rating storage

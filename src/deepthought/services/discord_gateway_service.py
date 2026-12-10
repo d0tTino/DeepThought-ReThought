@@ -376,14 +376,14 @@ class DiscordGatewayService(BaseService):
             )
             if request is None:
                 return "No new proposal request was recorded for an open commitment in this DM."
-            raw = None
-            try:
+            async def generate(prompt: str) -> str:
                 import aiohttp
-                timeout = aiohttp.ClientTimeout(total=30)
+
+                timeout = aiohttp.ClientTimeout(total=25)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
                     async with session.post(
                         self._semantic_planner_endpoint,
-                        json={"text": semantic.prompt(request), "n": 1},
+                        json={"text": prompt, "n": 1},
                         allow_redirects=False,
                     ) as response:
                         if response.status != 200:
@@ -393,12 +393,14 @@ class DiscordGatewayService(BaseService):
                             body.extend(chunk)
                             if len(body) > 65536:
                                 raise ValueError("Planner response exceeds limit")
-                        raw = semantic.extract_response(bytes(body))
-            except Exception:
-                logger.warning("Semantic proposal generation failed")
-            ready = await asyncio.to_thread(self._commitments.finish_proposal, request, raw)
+                        return semantic.extract_response(bytes(body))
+
+            raw, review = await semantic.generate_reviewed(request, generate)
+            ready = await asyncio.to_thread(self._commitments.finish_proposal, request, raw, review)
             if ready:
-                return f"Advisory alternatives saved. Use commitment: proposal {request.task_id}. No execution authorized."
+                status = "Critique saved." if review else "Critique unavailable; draft is unreviewed."
+                return (f"Advisory draft saved. {status} Use commitment: proposal {request.task_id} "
+                        f"or commitment: critique {request.task_id}. No execution authorized.")
             return "No valid current proposal was saved. No execution authorized."
 
     async def _handle_commitment_command(

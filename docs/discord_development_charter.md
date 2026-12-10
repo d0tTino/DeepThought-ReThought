@@ -261,3 +261,21 @@ requests reject replay and late results, and closed commitments cannot
 receive a current draft. Interrupted requests remain pending until a new
 explicit request supersedes them. No automatic retry or unsolicited planning.
 The output is advisory, not independently verified factual reasoning.
+
+
+## Checkpoint 15: bounded critical review
+
+Semantic planning now performs at most two backend requests (25 seconds each):
+a validated initial draft followed by a separate critique of both alternatives.
+The second prompt omits the first model's recommendation. Each critique must
+identify an assumption, failure mode and concrete check for each option. The
+review can retain the draft, supply a validated replacement with changed
+steps, or require clarification and withhold a recommendation. Invalid or
+unavailable critique leaves an explicitly unreviewed draft; an invalid draft
+never reaches the critic. `commitment: critique <ID>` exposes the review.
+Original draft and review are persisted atomically with the current proposal,
+and older responses cannot overwrite a new request. No tool authority or
+execution is derived from either response. This is a second model pass,
+not independent factual verification, and may use the same model.
+Hosted validation also compiles the service/runtime modules to detect syntax
+errors even when the self-hosted full CI runner remains unavailable.

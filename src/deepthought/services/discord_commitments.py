@@ -29,7 +29,7 @@ USAGE = (
     "done <ID>, cancel <ID>, plan <ID> review, run <ID> <PLAN_ID>, "
     "queue <ID> <PLAN_ID> [notify], unwatch <ID>, history <ID>, result <ID>, "
     "opportunities, discover on/off, discoveries, dismiss <ID>, "
-    "propose <ID>, proposal <ID>. Prefix each with commitment:."
+    "propose <ID>, proposal <ID>, critique <ID>. Prefix each with commitment:."
 )
 
 
@@ -125,11 +125,12 @@ class CommitmentStore:
                 db.execute("BEGIN IMMEDIATE")
                 return semantic.begin(db, scope, task_id, message_id)
 
-    def finish_proposal(self, request: semantic.PlanningRequest, raw: str | None) -> bool:
+    def finish_proposal(self, request: semantic.PlanningRequest, raw: str | None,
+                        raw_review: str | None = None) -> bool:
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                return semantic.finish(db, request, raw)
+                return semantic.finish(db, request, raw, raw_review)
 
     def work_once(self, *, now: float | None = None) -> bool:
         """Advance one authorized job; atomic rollback makes interrupted work recoverable."""
@@ -176,6 +177,8 @@ class CommitmentStore:
 
         if action == "proposal" and _snowflake(argument):
             return semantic.render(db, scope, argument)
+        if action == "critique" and _snowflake(argument):
+            return semantic.render_review(db, scope, argument)
         if action == "opportunities" and not argument:
             return render(discover(db, scope, time.time()))
         if action == "discover" and argument.casefold() in {"on", "off"}:
