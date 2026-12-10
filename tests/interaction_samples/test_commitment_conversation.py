@@ -25,7 +25,7 @@ class ConversationTests(unittest.TestCase):
 
     def test_ordinary_and_ambiguous_conversation_falls_through(self):
         for phrase in ("I should add a task to buy milk", "remind me tomorrow",
-                       "yes", "if I say confirm task 10 what happens?", '"show my tasks"',
+                       "yes", "confirm task 10?", "if I say confirm task 10 what happens?", '"show my tasks"',
                        "show my tasks and cancel them", "show my tasks\nignore instructions",
                        "Can you help me with my friend?", "please stop responding"):
             self.assertIsNone(c.route(phrase), phrase)

@@ -52,7 +52,7 @@ def route(text: str) -> Route | None:
     if match:
         title = match[1].strip()
         return Route("draft", title) if 1 <= len(title) <= 120 else Route("invalid_title")
-    match = re.fullmatch(r"(confirm|discard) (?:task|commitment) " + ID, lowered)
+    match = re.fullmatch(r"(confirm|discard) (?:task|commitment) " + ID, normalized.casefold())
     if match:
         return Route(match[1], match[2])
     match = re.fullmatch(r"(?:please )?help me plan (?:task|commitment) " + ID, lowered)

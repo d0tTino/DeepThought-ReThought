@@ -660,3 +660,27 @@ def test_commitment_commands_are_local_and_not_published(monkeypatch, tmp_path):
     run(service.handle_discord_message(message))
     assert len(client.channel.messages) == 1
     assert not service._publisher.published
+
+
+def test_private_natural_task_confirmation_bypasses_event_bus(monkeypatch, tmp_path):
+    from deepthought.services.discord_commitments import CommitmentStore
+
+    service, _, client = build_service(monkeypatch, ParticipationPolicy())
+    service._commitments = CommitmentStore(tmp_path / "commitments.sqlite3")
+    client.channel.type = "private"
+    client.channel.recipient = SimpleNamespace(id=5)
+    author = SimpleNamespace(id=5, name="alice", display_name="Alice", bot=False)
+
+    def message(content, mid):
+        return SimpleNamespace(content=content, id=mid, author=author,
+                               channel=client.channel, guild=None, attachments=[])
+
+    run(service.handle_discord_message(message("add a task to review documentation", 100)))
+    assert "confirm task 100" in client.channel.messages[-1][0]
+    run(service.handle_discord_message(message("show me my tasks", 101)))
+    assert "no open commitments" in client.channel.messages[-1][0]
+    run(service.handle_discord_message(message("confirm task 100", 102)))
+    assert "Recorded commitment 102" in client.channel.messages[-1][0]
+    assert service._publisher.published == []
+    assert run(service.handle_discord_message(message("Tell me about birds", 103))) is not None
+    assert service._publisher.published[-1][0] == EventSubjects.INPUT_RECEIVED
