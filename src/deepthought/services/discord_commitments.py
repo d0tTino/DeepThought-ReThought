@@ -7,12 +7,14 @@ from contextlib import closing
 from pathlib import Path
 
 from .memory_scope import channel_memory_key
+from .commitment_execution import EXECUTION_SCHEMA, plan_review, run_review, result_review
 
 MAX_OPEN = 10
 MAX_TITLE = 120
 USAGE = (
     "Commitment commands: add <description>, list, status <ID>, "
-    "done <ID>, cancel <ID>. Prefix each with commitment:."
+    "done <ID>, cancel <ID>, plan <ID> review, run <ID> <PLAN_ID>, "
+    "result <ID>. Prefix each with commitment:."
 )
 
 
@@ -74,7 +76,7 @@ class CommitmentStore:
         command = _strip_mention(text).split(":", 1)[1].strip()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
@@ -133,6 +135,9 @@ class CommitmentStore:
                 result += line + "\n"
             return result.rstrip()
 
+        if action in {"plan", "run", "result"}:
+            return CommitmentStore._execute_plan_command(db, scope, message_id, action, argument)
+
         if action not in {"status", "done", "cancel"} or not _snowflake(argument):
             return USAGE
         row = db.execute(
@@ -154,3 +159,41 @@ class CommitmentStore:
             (target, message_id, scope, argument),
         )
         return f"Commitment {argument} marked {target} at your request. No execution was performed."
+
+
+    @staticmethod
+    def _execute_plan_command(
+        db: sqlite3.Connection, scope: str, message_id: str, action: str, argument: str,
+    ) -> str:
+        args = argument.split()
+        expected_count = 1 if action == "result" else 2
+        if len(args) != expected_count or not _snowflake(args[0]):
+            return USAGE
+        task_id = args[0]
+        row = db.execute(
+            "SELECT status FROM commitments WHERE scope=? AND task_id=?",
+            (scope, task_id),
+        ).fetchone()
+        if not row:
+            return "No commitment with that ID belongs to you in this channel."
+        if action == "result":
+            header, items = result_review(db, scope, task_id)
+            output = header
+            for index, item in enumerate(items):
+                line = f"\n{item['id']}: {_display(item['title'])}"
+                if len(output) + len(line) > 1850:
+                    output += f"\n{len(items) - index} additional items omitted for message length."
+                    break
+                output += line
+            return output
+        if row[0] != "open":
+            return f"Commitment {task_id} is {row[0]}; execution is not authorized."
+        if (len(message_id), message_id) <= (len(task_id), task_id):
+            return "This command predates the commitment; no work executed."
+        if action == "plan":
+            if args[1].casefold() != "review":
+                return "Available execution tool: review. No other tools are authorized."
+            return plan_review(db, scope, task_id, message_id)
+        if not _snowflake(args[1]):
+            return USAGE
+        return run_review(db, scope, task_id, args[1], message_id)

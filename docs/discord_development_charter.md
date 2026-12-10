@@ -147,3 +147,25 @@ restart-safe response delivery remain outstanding. The existing BDI scheduler
 is deliberately not invoked: it marks intentions done on dequeue, not verified
 completion. Standalone lifecycle, isolation and concurrent-replay tests run in
 the hosted policy workflow.
+
+
+## Checkpoint 10: versioned, authorized execution and evidence
+
+The ledger now accepts `commitment: plan <ID> review`, then
+`commitment: run <ID> <PLAN_ID>` and `commitment: result <ID>`. The first
+allowlisted tool is a read-only report of the user's own open commitments
+in the same channel. Plan identity and tool version are immutable. A run
+must be explicitly addressed, newer than the plan, match its ID, and
+belong to an open commitment. One SQLite transaction captures the scoped
+input snapshot, derives the report, verifies consistency, saves evidence
+and marks the execution verified. Concurrent runs cannot execute twice.
+The result reader verifies the stored SHA-256 and reconstructs the report
+from the saved snapshot; it does not confuse the historical snapshot
+with current state. A checksum is corruption detection, not cryptographic
+attestation against an attacker with database write access. Completion of
+this tool is distinct from completion of the parent commitment.
+No network, shell, arbitrary tool dispatch, background scheduler or
+model-generated permissions are included. Failures roll back the transaction;
+a new authorized command can retry. Durable failure attempts, plan revision,
+other executable capabilities and external side-effect reconciliation remain
+future work.

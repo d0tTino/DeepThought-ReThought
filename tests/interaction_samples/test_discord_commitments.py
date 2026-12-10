@@ -72,5 +72,51 @@ class CommitmentTests(unittest.TestCase):
         self.assertIn("Status: open", self.command("commitment: status 100", 101))
 
 
+    def test_plan_execution_and_verification_are_separate(self):
+        self.command("commitment: add Review open work", 10)
+        self.command("commitment: add Prepare notes", 11)
+        self.assertIn("No matching plan", self.command("commitment: run 10 12", 13))
+        self.assertIn("No other tools", self.command("commitment: plan 10 shell", 14))
+        self.assertIn("To authorize execution", self.command("commitment: plan 10 review", 15))
+        self.assertIn("awaiting authorization", self.command("commitment: result 10", 16))
+        self.assertIn("predates the plan", self.command("commitment: run 10 15", 12))
+        self.assertIn("No matching plan", self.command("commitment: run 10 99", 17))
+        self.assertIn("executed and verified: 2", self.command("commitment: run 10 15", 18))
+        self.store = CommitmentStore(self.path)
+        self.assertIn("Prepare notes", self.command("commitment: result 10", 19))
+        self.assertIn("Status: open", self.command("commitment: status 10", 20))
+        self.command("commitment: done 11", 21)
+        self.assertIn("2 open at execution", self.command("commitment: result 10", 22))
+        self.assertIn("already executed", self.command("commitment: run 10 15", 23))
+
+    def test_plan_cannot_cross_scope_or_run_after_cancel(self):
+        self.command("commitment: add Private report", 10, channel_id="dm")
+        self.command("commitment: plan 10 review", 11, channel_id="dm")
+        self.assertIn("No commitment", self.command("commitment: run 10 11", 12))
+        self.assertIn("No commitment", self.command("commitment: result 10", 13,
+                                                     channel_id="dm", author_id="bob"))
+        self.command("commitment: cancel 10", 14, channel_id="dm")
+        self.assertIn("execution is not authorized", self.command("commitment: run 10 11", 15,
+                                                                  channel_id="dm"))
+
+    def test_evidence_integrity_failure_withholds_report(self):
+        import sqlite3
+        self.command("commitment: add Review", 10)
+        self.command("commitment: plan 10 review", 11)
+        self.command("commitment: run 10 11", 12)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE commitment_executions SET evidence_json='{}'")
+        self.assertIn("failed verification", self.command("commitment: result 10", 13))
+
+    def test_concurrent_execution_has_one_verified_result(self):
+        self.command("commitment: add Review", 10)
+        self.command("commitment: plan 10 review", 11)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            replies = list(pool.map(lambda i: self.command("commitment: run 10 11", i), range(20, 28)))
+        self.assertEqual(sum("executed and verified:" in r for r in replies), 1)
+        self.assertEqual(sum("already executed" in r for r in replies), 7)
+        self.assertIn("Verified report", self.command("commitment: result 10", 29))
+
+
 if __name__ == "__main__":
     unittest.main()
