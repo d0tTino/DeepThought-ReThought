@@ -279,3 +279,24 @@ execution is derived from either response. This is a second model pass,
 not independent factual verification, and may use the same model.
 Hosted validation also compiles the service/runtime modules to detect syntax
 errors even when the self-hosted full CI runner remains unavailable.
+
+
+## Checkpoint 16: public repository evidence tool
+
+With `DISCORD_RESEARCH_ENABLED=1`, a verified private DM may explicitly
+request `commitment: research <ID> <owner/repo>`. The exact repository name
+is validated and sent only to the fixed public GitHub API endpoint, without
+credentials, redirects or environment proxies. The tool fetches public
+repository metadata, not source files, README text, or general web search.
+One concurrent fetch, 15-second timeout and 64 KiB response limit. Public
+visibility and exact repository identity are required. Timestamped source
+snapshots and integrity checks are persisted by owner/channel and request
+version. `commitment: evidence <ID>` displays the snapshot.
+`commitment: propose <ID> evidence` explicitly includes that snapshot in
+both advisory model passes and records the original source material with
+the saved proposal. Plain propose requests do not include research.
+External content is treated as untrusted data, not authority. No arbitrary
+URL, credential use, file access, or autonomous external tool calls.
+Failures and interrupted requests require an explicit new request.
+This is a source metadata observation, not verified code quality or
+independent factual assessment. Tests use synthetic API responses.

@@ -26,6 +26,7 @@ from .discord_preferences import rating_for_emoji
 from .discord_commitments import CommitmentStore, is_commitment_command
 from .commitment_notifications import verified_private_channel
 from . import commitment_semantic_planning as semantic
+from . import commitment_research as research
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,8 @@ class DiscordGatewayService(BaseService):
         )
         self._semantic_planner_endpoint = os.getenv("DISCORD_PLANNER_ENDPOINT", "").strip()
         self._semantic_planner_slots = asyncio.Semaphore(2)
+        self._research_enabled = os.getenv("DISCORD_RESEARCH_ENABLED", "") == "1"
+        self._research_slots = asyncio.Semaphore(1)
         self._commitment_worker_task: asyncio.Task[None] | None = None
         self._commitment_worker_stop = asyncio.Event()
         self._pending_routes: dict[str, _PendingRoute] = {}
@@ -359,6 +362,50 @@ class DiscordGatewayService(BaseService):
             has_attachment=bool(payload.attachments),
         )
 
+    async def _repository_research(self, payload: InputReceivedPayload, reason: str,
+                                   private_dm: bool) -> str:
+        if not private_dm:
+            return "Repository research is available only in a verified one-to-one DM."
+        if not self._research_enabled:
+            return "Public repository research is disabled by the operator."
+        if self._research_slots.locked():
+            return "The research tool is busy. Retry with a new command."
+        async with self._research_slots:
+            request = await asyncio.to_thread(
+                self._commitments.begin_research, channel_id=payload.channel_id,
+                author_id=payload.author_id, message_id=payload.message_id,
+                text=payload.user_input, private_dm=private_dm, participation_reason=reason,
+            )
+            if request is None:
+                return "No new research request was recorded for an open commitment in this DM."
+            raw = None
+            try:
+                import aiohttp
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15),
+                                                  trust_env=False) as session:
+                    async with session.get(request.url, allow_redirects=False, headers={
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                        "User-Agent": "DeepThought-ReThought",
+                    }) as response:
+                        if response.status != 200:
+                            raise ValueError("Public repository source unavailable")
+                        body = bytearray()
+                        async for chunk in response.content.iter_chunked(4096):
+                            body.extend(chunk)
+                            if len(body) > 65536:
+                                raise ValueError("Source response exceeds limit")
+                        raw = bytes(body)
+            except Exception:
+                logger.warning("Public repository research failed")
+            ready = await asyncio.to_thread(
+                self._commitments.finish_research, request, raw, datetime.now(timezone.utc).isoformat(),
+            )
+            if ready:
+                return (f"Public repository snapshot saved. Use commitment: evidence {request.task_id} "
+                        f"or commitment: propose {request.task_id} evidence to include it in planning.")
+            return "No valid current public repository evidence was saved."
+
     async def _semantic_proposal(self, payload: InputReceivedPayload, reason: str,
                                  private_dm: bool) -> str:
         if not private_dm:
@@ -412,6 +459,10 @@ class DiscordGatewayService(BaseService):
             return
         try:
             private_dm = verified_private_channel(channel, payload.channel_id, payload.author_id)
+            if research.parse_command(payload.user_input):
+                response = await self._repository_research(payload, reason, private_dm)
+                await channel.send(response)
+                return
             if semantic.parse_command(payload.user_input):
                 response = await self._semantic_proposal(payload, reason, private_dm)
                 if response:

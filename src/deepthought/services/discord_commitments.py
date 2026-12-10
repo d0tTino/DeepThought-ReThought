@@ -21,6 +21,7 @@ from .commitment_discovery import (
 )
 
 from . import commitment_semantic_planning as semantic
+from . import commitment_research as research
 
 MAX_OPEN = 10
 MAX_TITLE = 120
@@ -29,7 +30,8 @@ USAGE = (
     "done <ID>, cancel <ID>, plan <ID> review, run <ID> <PLAN_ID>, "
     "queue <ID> <PLAN_ID> [notify], unwatch <ID>, history <ID>, result <ID>, "
     "opportunities, discover on/off, discoveries, dismiss <ID>, "
-    "propose <ID>, proposal <ID>, critique <ID>. Prefix each with commitment:."
+    "propose <ID> [evidence], proposal <ID>, critique <ID>, research <ID> <owner/repo>, "
+    "evidence <ID>. Prefix each with commitment:."
 )
 
 
@@ -92,7 +94,7 @@ class CommitmentStore:
         command = _strip_mention(text).split(":", 1)[1].strip()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
@@ -109,6 +111,28 @@ class CommitmentStore:
                 )
                 return response
 
+    def begin_research(self, *, channel_id: str | None, author_id: str | None,
+                       message_id: str | None, text: str, private_dm: bool,
+                       participation_reason: str) -> research.ResearchRequest | None:
+        target = research.parse_command(text)
+        scope = channel_memory_key(channel_id, author_id)
+        if (not private_dm or participation_reason not in ("addressed", "direct_message")
+                or not scope or not target or not _snowflake(message_id) or not self.path.exists()):
+            return None
+        assert message_id is not None
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            db.executescript(_SCHEMA + research.SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                return research.begin(db, scope, target[0], message_id, target[1])
+
+    def finish_research(self, request: research.ResearchRequest, raw: bytes | None,
+                        fetched_at: str) -> bool:
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                return research.finish(db, request, raw, fetched_at)
+
     def begin_proposal(self, *, channel_id: str | None, author_id: str | None,
                        message_id: str | None, text: str, private_dm: bool,
                        participation_reason: str) -> semantic.PlanningRequest | None:
@@ -120,10 +144,13 @@ class CommitmentStore:
             return None
         assert message_id is not None
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + semantic.SCHEMA)
+            db.executescript(_SCHEMA + semantic.SCHEMA + research.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                return semantic.begin(db, scope, task_id, message_id)
+                evidence = research.load(db, scope, task_id) if semantic.wants_evidence(text) else None
+                if semantic.wants_evidence(text) and evidence is None:
+                    return None
+                return semantic.begin(db, scope, task_id, message_id, evidence=evidence)
 
     def finish_proposal(self, request: semantic.PlanningRequest, raw: str | None,
                         raw_review: str | None = None) -> bool:
@@ -137,7 +164,7 @@ class CommitmentStore:
         if not self.path.exists():
             return False
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return process_due_job(db, time.time() if now is None else now)
@@ -146,7 +173,7 @@ class CommitmentStore:
         if not self.path.exists():
             return False
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return scan_once(db, time.time() if now is None else now)
@@ -155,7 +182,7 @@ class CommitmentStore:
         if not self.path.exists():
             return None
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return claim_notification(db, time.time() if now is None else now)
@@ -175,6 +202,8 @@ class CommitmentStore:
         action = parts[0].casefold()
         argument = parts[1].strip() if len(parts) > 1 else ""
 
+        if action == "evidence" and _snowflake(argument):
+            return research.render(db, scope, argument)
         if action == "proposal" and _snowflake(argument):
             return semantic.render(db, scope, argument)
         if action == "critique" and _snowflake(argument):
