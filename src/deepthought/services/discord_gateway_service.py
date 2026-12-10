@@ -23,6 +23,7 @@ from .base import BaseService
 from .human_interaction_policy import HumanInteractionPolicy
 from .participation_policy import ParticipationPolicy
 from .discord_preferences import rating_for_emoji
+from .discord_commitments import CommitmentStore, is_commitment_command
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -152,6 +153,7 @@ class DiscordGatewayService(BaseService):
         connect_timeout: float = 2.0,
         interaction_policy: HumanInteractionPolicy | None = None,
         participation_policy: ParticipationPolicy | None = None,
+        commitment_store: CommitmentStore | None = None,
         clock: Callable[[], float] = monotonic,
         sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -163,6 +165,9 @@ class DiscordGatewayService(BaseService):
             connect_timeout=connect_timeout,
         )
         self._discord_client = discord_client
+        self._commitments = commitment_store or CommitmentStore(
+            os.getenv("DISCORD_COMMITMENTS_DB", "data/discord_commitments.sqlite3")
+        )
         self._pending_routes: dict[str, _PendingRoute] = {}
         self._message_input_index: dict[str, str] = {}
         self._interaction_policy = interaction_policy or HumanInteractionPolicy()
@@ -294,6 +299,26 @@ class DiscordGatewayService(BaseService):
             has_attachment=bool(payload.attachments),
         )
 
+    async def _handle_commitment_command(
+        self, message: Any, payload: InputReceivedPayload, reason: str,
+    ) -> None:
+        # The inbound Discord channel is the only authorized destination.
+        channel = getattr(message, "channel", None)
+        if str(getattr(channel, "id", None)) != payload.channel_id or not callable(getattr(channel, "send", None)):
+            return
+        try:
+            response = await asyncio.to_thread(
+                self._commitments.execute,
+                channel_id=payload.channel_id, author_id=payload.author_id,
+                message_id=payload.message_id, text=payload.user_input,
+                participation_reason=reason,
+            )
+        except Exception:
+            logger.exception("Commitment command could not be verified")
+            response = "I couldn't verify that the commitment command succeeded."
+        if response is not None:
+            await channel.send(response)
+
     async def handle_discord_message(self, message: Any) -> str | None:
         """Publish human-authored Discord messages as INPUT_RECEIVED events."""
 
@@ -306,11 +331,16 @@ class DiscordGatewayService(BaseService):
             logger.debug("Ignoring bot-authored Discord message", extra={"author_id": payload.author_id})
             return None
 
-        payload.conversation_window = self._conversation_state.record_input(payload)
         self._record_inbound_activity(channel_id=payload.channel_id, author_id=payload.author_id)
         decision = self._participation_decision(message, payload)
         self._participation_counts[decision.reason] += 1
         logger.debug("Discord participation decision: %s", decision.reason)
+        if is_commitment_command(payload.user_input):
+            # Commands are never forwarded to the model or memory providers.
+            if decision.respond and decision.reason in ("addressed", "direct_message"):
+                await self._handle_commitment_command(message, payload, decision.reason)
+            return None
+        payload.conversation_window = self._conversation_state.record_input(payload)
         if not decision.respond:
             return None
         payload.participation_reason = decision.reason

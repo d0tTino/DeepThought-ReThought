@@ -55,7 +55,7 @@ class DiscordGatewayRuntime:
 
         import discord
 
-        return discord.Client(intents=intents)
+        return discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
 
     async def run(self) -> None:
         intents = self._build_intents()

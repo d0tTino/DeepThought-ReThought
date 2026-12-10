@@ -22,6 +22,8 @@ jobs:
         run: python -I tools/discord_policy_eval.py
       - name: Test scoped preference and rating storage
         run: python -I tests/interaction_samples/test_discord_preferences.py
+      - name: Test durable commitment lifecycle
+        run: python -I tests/interaction_samples/test_discord_commitments.py
       - name: Export behavioral report
         if: always()
         run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json

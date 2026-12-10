@@ -1,0 +1,156 @@
+"""Durable, owner-and-channel-scoped commitments. No autonomous execution."""
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from .memory_scope import channel_memory_key
+
+MAX_OPEN = 10
+MAX_TITLE = 120
+USAGE = (
+    "Commitment commands: add <description>, list, status <ID>, "
+    "done <ID>, cancel <ID>. Prefix each with commitment:."
+)
+
+
+def _strip_mention(text: str) -> str:
+    return re.sub(r"^(?:<@!?\d+>\s*)+", "", text.strip())
+
+
+def is_commitment_command(text: str) -> bool:
+    return _strip_mention(text).casefold().startswith("commitment:")
+
+
+def _snowflake(value: str | None) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[1-9][0-9]{0,19}", value))
+
+
+def _display(value: str) -> str:
+    # Render user-supplied titles as literal text, without mention syntax.
+    value = value.replace("@", "@\u200b")
+    return re.sub(r"([\\*_~\x60|<>])", r"\\\1", value)
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS commitments (
+    scope TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('open','done','cancelled')),
+    closed_by TEXT,
+    PRIMARY KEY(scope, task_id)
+);
+CREATE TABLE IF NOT EXISTS commitment_receipts (
+    scope TEXT NOT NULL,
+    command_id TEXT NOT NULL,
+    response TEXT NOT NULL,
+    PRIMARY KEY(scope, command_id)
+);
+"""
+
+
+class CommitmentStore:
+    """Each command is an atomic, idempotent transaction in a local SQLite DB."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+
+    def execute(
+        self, *, channel_id: str | None, author_id: str | None,
+        message_id: str | None, text: str, participation_reason: str,
+    ) -> str | None:
+        if not is_commitment_command(text):
+            return None
+        # Ambient, follow-up and legacy admission are not permission to mutate.
+        if participation_reason not in ("addressed", "direct_message"):
+            return None
+        scope = channel_memory_key(channel_id, author_id)
+        if not scope or not _snowflake(message_id):
+            return None
+        assert message_id is not None
+        command = _strip_mention(text).split(":", 1)[1].strip()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            db.executescript(_SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                previous = db.execute(
+                    "SELECT response FROM commitment_receipts WHERE scope=? AND command_id=?",
+                    (scope, message_id),
+                ).fetchone()
+                if previous:
+                    return str(previous[0])
+                response = self._apply(db, scope, message_id, command)
+                db.execute(
+                    "INSERT INTO commitment_receipts VALUES (?, ?, ?)",
+                    (scope, message_id, response),
+                )
+                return response
+
+    @staticmethod
+    def _apply(db: sqlite3.Connection, scope: str, message_id: str, command: str) -> str:
+        parts = command.split(maxsplit=1)
+        if not parts:
+            return USAGE
+        action = parts[0].casefold()
+        argument = parts[1].strip() if len(parts) > 1 else ""
+
+        if action == "add":
+            title = " ".join(argument.split())
+            if not title or len(title) > MAX_TITLE:
+                return f"Use a description of 1–{MAX_TITLE} characters."
+            count = db.execute(
+                "SELECT COUNT(*) FROM commitments WHERE scope=? AND status='open'",
+                (scope,),
+            ).fetchone()[0]
+            if count >= MAX_OPEN:
+                return f"You already have {MAX_OPEN} open commitments here. Close one before adding another."
+            db.execute(
+                "INSERT INTO commitments(scope, task_id, title, status) VALUES (?, ?, ?, 'open')",
+                (scope, message_id, title),
+            )
+            return f"Recorded commitment {message_id}: {_display(title)}. Status: open. No work has been executed."
+
+        if action == "list" and not argument:
+            rows = db.execute(
+                "SELECT task_id, title FROM commitments WHERE scope=? AND status='open' "
+                "ORDER BY length(task_id), task_id",
+                (scope,),
+            ).fetchall()
+            if not rows:
+                return "You have no open commitments in this channel."
+            # Worst-case escaped titles can exceed Discord's message limit.
+            lines = [f"{task_id}: {_display(title)}" for task_id, title in rows]
+            header = f"Your open commitments ({len(rows)}):\n"
+            result = header
+            for index, line in enumerate(lines):
+                if len(result) + len(line) + 1 > 1850:
+                    result += f"\n{len(lines) - index} more; use shorter descriptions or close completed commitments."
+                    break
+                result += line + "\n"
+            return result.rstrip()
+
+        if action not in {"status", "done", "cancel"} or not _snowflake(argument):
+            return USAGE
+        row = db.execute(
+            "SELECT title, status FROM commitments WHERE scope=? AND task_id=?",
+            (scope, argument),
+        ).fetchone()
+        if not row:
+            return "No commitment with that ID belongs to you in this channel."
+        title, status = row
+        if action == "status":
+            return f"Commitment {argument}: {_display(title)}. Status: {status}."
+        if status != "open":
+            return f"Commitment {argument} is already {status}; no change made."
+        if (len(message_id), message_id) <= (len(argument), argument):
+            return "This command predates the commitment; no change made."
+        target = "done" if action == "done" else "cancelled"
+        db.execute(
+            "UPDATE commitments SET status=?, closed_by=? WHERE scope=? AND task_id=? AND status='open'",
+            (target, message_id, scope, argument),
+        )
+        return f"Commitment {argument} marked {target} at your request. No execution was performed."

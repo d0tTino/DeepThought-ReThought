@@ -636,3 +636,27 @@ def test_mismatched_route_does_not_deliver(monkeypatch):
     assert wrong.acked
     assert client.thread.messages == []
     assert "r" in service._pending_routes
+
+
+def test_commitment_commands_are_local_and_not_published(monkeypatch, tmp_path):
+    from deepthought.services.discord_commitments import CommitmentStore
+
+    service, _, client = build_service(monkeypatch)
+    service._participation = ParticipationPolicy()
+    service._commitments = CommitmentStore(tmp_path / "commitments.sqlite3")
+    client.user = SimpleNamespace(id=42)
+    message = SimpleNamespace(
+        content="<@42> commitment: add Prepare report", id=500,
+        author=SimpleNamespace(id=5, bot=False, name="alice"),
+        channel=client.channel, guild=SimpleNamespace(id=7),
+        mentions=[client.user], attachments=[], reference=None,
+    )
+    run(service.handle_discord_message(message))
+    assert not service._publisher.published
+    assert "Recorded commitment 500" in client.channel.messages[-1][0]
+    message.id = 501
+    message.content = "commitment: list"
+    message.mentions = []
+    run(service.handle_discord_message(message))
+    assert len(client.channel.messages) == 1
+    assert not service._publisher.published

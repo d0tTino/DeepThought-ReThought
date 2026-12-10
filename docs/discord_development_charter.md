@@ -125,3 +125,25 @@ trust, affinity, source weights or training data. Existing Discord feedback
 events no longer enter the global feedback adaptation path. Other legacy
 outcome/correction producers still require audit. The delivery association
 cache is process-local; ratings after restart may be unavailable.
+
+
+## Checkpoint 9: permissioned commitment ledger
+
+Explicitly address the bot (or send a DM) with `commitment: add <description>`,
+`commitment: list`, `commitment: status <ID>`, `commitment: done <ID>` or
+`commitment: cancel <ID>`. The ledger is isolated by user and actual channel;
+a message snowflake supplies a stable command and task ID. SQLite transactions
+atomically persist mutations and command receipts, so replay cannot create
+duplicate tasks or reopen completed tasks. A user can track ten open commitments
+per channel. The gateway intercepts commands before any model or memory request,
+does not ingest command text into recent context, and sends deterministic
+responses to the originating channel. The canonical client disables generated
+mentions. Configure a durable writable `DISCORD_COMMITMENTS_DB` path (default
+`data/discord_commitments.sqlite3`); back up and secure that file as appropriate.
+This is a personal ledger, not a shared project board, scheduler or executor.
+Done/cancelled status records the user's declaration, not proof of bot work.
+Receipts and closed records are retained; deletion/retention controls and
+restart-safe response delivery remain outstanding. The existing BDI scheduler
+is deliberately not invoked: it marks intentions done on dequeue, not verified
+completion. Standalone lifecycle, isolation and concurrent-replay tests run in
+the hosted policy workflow.
