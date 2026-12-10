@@ -87,6 +87,16 @@ class SemanticTests(unittest.TestCase):
         self.assertFalse(self.store.finish_proposal(third, json.dumps(candidate())))
         self.assertIn("closed", self.cmd("proposal 10", 25))
 
+    def test_formatted_output_respects_discord_message_budget(self):
+        bad = candidate()
+        for index, option in enumerate(bad["options"]):
+            option["title"] = str(index) + "*" * 99
+            option["steps"] = [str(index) + "*" * 99] * 3
+            option["completion"] = ["*" * 100] * 2
+            option["tradeoff"] = "*" * 100
+        with self.assertRaisesRegex(ValueError, "message length"):
+            p.validate(json.dumps(bad))
+
     def test_restart_pending_and_new_request_recovery(self):
         self.begin()
         self.store = CommitmentStore(self.path)

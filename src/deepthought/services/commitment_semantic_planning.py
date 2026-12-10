@@ -93,7 +93,10 @@ def validate(raw: str) -> dict:
         raise ValueError("Alternatives need distinct titles")
     if [x.casefold() for x in validated[0]["steps"]] == [x.casefold() for x in validated[1]["steps"]]:
         raise ValueError("Alternatives need distinct steps")
-    return {"options": validated, "recommended": recommended}
+    proposal = {"options": validated, "recommended": recommended}
+    if len(_format_proposal(proposal).encode("utf-16-le")) // 2 > 1900:
+        raise ValueError("Proposal exceeds safe Discord message length")
+    return proposal
 
 
 def begin(db: sqlite3.Connection, scope: str, task_id: str, request_id: str) -> PlanningRequest | None:
@@ -155,6 +158,10 @@ def render(db: sqlite3.Connection, scope: str, task_id: str) -> str:
         proposal = validate(row[1])
     except (ValueError, TypeError, RecursionError):
         return "Stored proposal is invalid."
+    return _format_proposal(proposal)
+
+
+def _format_proposal(proposal: dict) -> str:
     lines = ["Advisory alternatives (not executed or authorized):"]
     for index, option in enumerate(proposal["options"]):
         lines.append(f"\n{index+1}. {_literal(option['title'])}" +
