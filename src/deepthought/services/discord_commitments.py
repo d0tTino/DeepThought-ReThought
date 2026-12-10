@@ -15,12 +15,18 @@ from .commitment_notifications import (
     notification_state, claim_notification, finish_notification,
 )
 
+from .commitment_discovery import (
+    SCHEMA as DISCOVERY_SCHEMA, discover, render, configure, scan_once,
+    saved_report, dismiss, acknowledge,
+)
+
 MAX_OPEN = 10
 MAX_TITLE = 120
 USAGE = (
     "Commitment commands: add <description>, list, status <ID>, "
     "done <ID>, cancel <ID>, plan <ID> review, run <ID> <PLAN_ID>, "
-    "queue <ID> <PLAN_ID> [notify], unwatch <ID>, history <ID>, result <ID>. Prefix each with commitment:."
+    "queue <ID> <PLAN_ID> [notify], unwatch <ID>, history <ID>, result <ID>, "
+    "opportunities, discover on/off, discoveries, dismiss <ID>. Prefix each with commitment:."
 )
 
 
@@ -83,7 +89,7 @@ class CommitmentStore:
         command = _strip_mention(text).split(":", 1)[1].strip()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
@@ -105,16 +111,25 @@ class CommitmentStore:
         if not self.path.exists():
             return False
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return process_due_job(db, time.time() if now is None else now)
+
+    def discover_once(self, *, now: float | None = None) -> bool:
+        if not self.path.exists():
+            return False
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                return scan_once(db, time.time() if now is None else now)
 
     def claim_notice(self, *, now: float | None = None) -> Notification | None:
         if not self.path.exists():
             return None
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return claim_notification(db, time.time() if now is None else now)
@@ -133,6 +148,20 @@ class CommitmentStore:
             return USAGE
         action = parts[0].casefold()
         argument = parts[1].strip() if len(parts) > 1 else ""
+
+        if action == "opportunities" and not argument:
+            return render(discover(db, scope, time.time()))
+        if action == "discover" and argument.casefold() in {"on", "off"}:
+            enabled = argument.casefold() == "on"
+            if enabled and not private_dm:
+                return "Scheduled discovery is available only in a verified one-to-one DM."
+            return configure(db, scope, message_id, enabled, time.time())
+        if action == "discoveries" and not argument:
+            return saved_report(db, scope, time.time())
+        if action == "dismiss" and _snowflake(argument):
+            if (len(message_id), message_id) <= (len(argument), argument):
+                return "This command predates the commitment; no change made."
+            return dismiss(db, scope, argument, time.time())
 
         if action == "add":
             title = " ".join(argument.split())
@@ -234,6 +263,8 @@ class CommitmentStore:
             if state and state != "verified":
                 return f"Worker job is {state}; no verified result exists."
             header, items = result_review(db, scope, task_id)
+            if header.startswith("Verified report from plan "):
+                acknowledge(db, scope, task_id, "verified")
             output = header
             for index, item in enumerate(items):
                 line = f"\n{item['id']}: {_display(item['title'])}"

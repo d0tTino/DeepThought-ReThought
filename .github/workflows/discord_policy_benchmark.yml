@@ -24,6 +24,8 @@ jobs:
         run: python -I tests/interaction_samples/test_discord_preferences.py
       - name: Test durable commitment lifecycle
         run: python -I tests/interaction_samples/test_discord_commitments.py
+      - name: Test scoped opportunity discovery
+        run: python -I tests/interaction_samples/test_commitment_discovery.py
       - name: Export behavioral report
         if: always()
         run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json

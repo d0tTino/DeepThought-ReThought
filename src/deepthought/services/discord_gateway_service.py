@@ -224,6 +224,8 @@ class DiscordGatewayService(BaseService):
             try:
                 await asyncio.to_thread(self._commitments.work_once)
                 if not self._commitment_worker_stop.is_set():
+                    await asyncio.to_thread(self._commitments.discover_once)
+                if not self._commitment_worker_stop.is_set():
                     await self._deliver_commitment_notice()
             except Exception:
                 logger.exception("Commitment worker iteration failed")

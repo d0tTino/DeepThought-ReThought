@@ -218,3 +218,26 @@ in progress may complete after unwatch or cancellation. A process death
 before acknowledgment leaves the state attempted (delivery unconfirmed).
 This is event-triggered initiative, not autonomous opportunity discovery
 or a general notification service.
+
+
+## Checkpoint 13: evidence-based opportunity discovery
+
+`commitment: opportunities` ranks up to three proposals from the user's
+own open commitments. The fixed policy prioritizes corrupt evidence,
+failed execution, stalled jobs (overdue by five minutes), verified
+results, plans awaiting authorization and unplanned commitments. Healthy
+queued work is ignored. Proposals point to explicit inspection commands;
+they never create plans, authorize execution, or invoke tools. Reading a
+verified result suppresses its review proposal; `dismiss <ID>` suppresses
+the current proposal kind without changing the commitment.
+
+`commitment: discover on` opts a verified private DM into a persistent
+15-minute discovery cadence. The gateway scans at most one due scope
+per worker iteration; scheduling and the latest bounded report commit
+atomically. `commitment: discoveries` returns the most recent report
+after revalidating it against current state. `discover off` disables
+scanning and clears the cached report. Message-version ordering prevents
+stale enable commands from undoing revocation. No unsolicited messages
+are sent by discovery. The rankings are deliberately heuristic and
+limited to ledger evidence; this is not general-purpose autonomous
+research or semantic reasoning over Discord conversations.
