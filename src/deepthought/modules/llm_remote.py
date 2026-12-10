@@ -208,6 +208,17 @@ def _build_generation_prompt(
             hints.append(f"- Turn-local conversational guidance: {guidance[mode]}")
         if conversation_intent.get("participation_reason") == "opt_in_open_question":
             hints.append("- You are joining an open group question; be concise and do not claim personal familiarity.")
+    from ..services.discord_preferences import STYLE_GUIDANCE
+    style = social.get("discord_preference")
+    if isinstance(style, str) and style in STYLE_GUIDANCE:
+        hints.append(f"- Saved channel-local style preference: {STYLE_GUIDANCE[style]}")
+    status = social.get("preference_command_status")
+    if status == "saved":
+        hints.append("- The explicit preference command was saved; briefly confirm that it applies only here.")
+    elif status == "superseded":
+        hints.append("- A newer preference superseded this command; do not claim this command changed it.")
+    elif status == "unverified":
+        hints.append("- Preference persistence could not be verified; do not claim it was saved.")
     hints_block = "\n".join(hints) if hints else "- None"
 
     multimodal = multimodal_interpretations if isinstance(multimodal_interpretations, dict) else {}

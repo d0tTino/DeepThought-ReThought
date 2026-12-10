@@ -20,6 +20,8 @@ jobs:
           python-version: '3.11'
       - name: Evaluate deterministic conversational behavior
         run: python -I tools/discord_policy_eval.py
+      - name: Test scoped preference and rating storage
+        run: PYTHONPATH=src/deepthought python tests/interaction_samples/test_discord_preferences.py
       - name: Export behavioral report
         if: always()
         run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json

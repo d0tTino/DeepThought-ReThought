@@ -22,6 +22,7 @@ from ..eda.publisher import publish_enveloped
 from .base import BaseService
 from .human_interaction_policy import HumanInteractionPolicy
 from .participation_policy import ParticipationPolicy
+from .discord_preferences import rating_for_emoji
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,7 @@ class DiscordGatewayService(BaseService):
         )
         self._participation_counts: Counter[str] = Counter()
         self._sent_message_ids: OrderedDict[str, str] = OrderedDict()
+        self._rating_recipients: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._terminal_inputs: OrderedDict[str, None] = OrderedDict()
         self._delivery_inflight: set[str] = set()
         self._clock = clock
@@ -420,15 +422,20 @@ class DiscordGatewayService(BaseService):
         message = getattr(reaction, "message", None)
         emoji = str(getattr(reaction, "emoji", ""))
         message_id = str(getattr(message, "id", "")) if message is not None and getattr(message, "id", None) is not None else None
-        is_positive = emoji in {"👍", "✅", "❤️", "🔥", "👏"}
-        signal = "positive" if is_positive else "negative"
+        signal = rating_for_emoji(emoji)
+        recipient = self._rating_recipients.get(message_id or "")
+        actor_id = str(user.id) if getattr(user, "id", None) is not None else None
+        channel_id = getattr(getattr(message, "channel", None), "id", None)
+        if not signal or not recipient or recipient != (str(channel_id), actor_id):
+            return
         await self._publish_discord_feedback(
-            signal_type="reaction",
+            signal_type="scoped_rating",
             signal=signal,
             message_id=message_id,
-            author_id=str(getattr(user, "id", "")) if getattr(user, "id", None) is not None else None,
-            confidence=0.8 if is_positive else 0.6,
-            metadata={"emoji": emoji},
+            author_id=actor_id,
+            confidence=1.0,
+            metadata={"channel_id": recipient[0], "recipient_id": recipient[1],
+                      "delivery_verified": True, "emoji": emoji},
         )
 
     async def handle_discord_message_edit(self, before: Any, after: Any) -> None:
@@ -612,6 +619,11 @@ class DiscordGatewayService(BaseService):
             self._sent_message_ids.move_to_end(str(sent_id))
             while len(self._sent_message_ids) > 4096:
                 self._sent_message_ids.popitem(last=False)
+            if author_id:
+                self._rating_recipients[str(sent_id)] = (actual_channel_id, author_id)
+                self._rating_recipients.move_to_end(str(sent_id))
+                while len(self._rating_recipients) > 4096:
+                    self._rating_recipients.popitem(last=False)
         self._conversation_state.record_assistant(
             channel_id=actual_channel_id, text=content,
             message_id=str(sent_id) if sent_id is not None else None,

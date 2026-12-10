@@ -12,6 +12,7 @@ import aiosqlite
 
 from ..config import get_settings
 from ..fact_schema import make_canonical_fact
+from .discord_preferences import PREFERENCE_SCHEMA, PREFERENCE_UPSERT, RATING_SCHEMA, RATING_INSERT, STYLES
 from ..memory.graph.pipeline import triples_to_graph_objects
 from ..memory.graph.store import ConversationalGraphObject
 
@@ -62,6 +63,8 @@ class DBManager:
     """Lightweight wrapper managing a single aiosqlite connection."""
 
     CREATE_TABLE_QUERIES = [
+        PREFERENCE_SCHEMA,
+        RATING_SCHEMA,
         """
         CREATE TABLE IF NOT EXISTS discord_memory_episodes (
             scope TEXT NOT NULL,
@@ -863,6 +866,31 @@ class DBManager:
             "DELETE FROM relationships WHERE source_id=? AND target_id=?",
             (str(source_id), str(target_id)),
         )
+        await self._db.commit()
+
+    async def set_discord_preference(self, scope: str, style: str, message_version: str) -> None:
+        if not scope or style not in STYLES:
+            raise ValueError("Invalid scoped preference")
+        await self.connect()
+        assert self._db is not None
+        await self._db.execute(PREFERENCE_UPSERT, (scope, style, message_version))
+        await self._db.commit()
+
+    async def get_discord_preference(self, scope: str) -> str | None:
+        await self.connect()
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT style FROM discord_response_preferences WHERE scope=?", (scope,)
+        ) as cur:
+            row = await cur.fetchone()
+        return str(row[0]) if row and row[0] in STYLES else None
+
+    async def record_discord_rating(self, scope: str, response_id: str, rating: str) -> None:
+        if not scope or not response_id or rating not in {"positive", "negative"}:
+            raise ValueError("Invalid scoped rating")
+        await self.connect()
+        assert self._db is not None
+        await self._db.execute(RATING_INSERT, (scope, response_id, rating))
         await self._db.commit()
 
     async def store_discord_episode(

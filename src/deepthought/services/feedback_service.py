@@ -28,6 +28,7 @@ from ..metrics.prometheus import (
 )
 from .base import BaseService
 from .db_manager import DBManager
+from .discord_preferences import rating_scope
 
 logger = logging.getLogger(__name__)
 
@@ -150,25 +151,14 @@ class FeedbackService(BaseService):
             data = json.loads(msg.data.decode())
             payload_data, _meta = decode_payload_or_envelope(EventSubjects.DISCORD_FEEDBACK_SIGNAL, data)
             payload = DiscordFeedbackSignalPayload.from_dict(payload_data)
-            affinity_delta, confidence_delta = self._discord_feedback_to_deltas(payload)
-            await self._apply_feedback(
-                signal_type=payload.signal_type,
-                signal=payload.signal,
-                input_id=payload.input_id,
-                user_id=payload.user_id or payload.author_id,
-                source=payload.response_source,
-                model_id=payload.model_id,
-                affinity_delta=affinity_delta,
-                confidence_delta=confidence_delta,
-                signal_confidence=payload.confidence,
-                details={
-                    "message_id": payload.message_id,
-                    "metadata": payload.metadata,
-                    "timestamp": payload.timestamp,
-                },
-            )
-            if hasattr(msg, "ack") and callable(msg.ack):
-                await msg.ack()
+            # Discord ratings never update the legacy global adaptation profiles
+            # or feed the training-tuple exporter.
+            if payload.signal_type == "scoped_rating":
+                scope = rating_scope(payload.metadata, payload.author_id)
+                if scope and payload.message_id and payload.signal in {"positive", "negative"}:
+                    await self._db.record_discord_rating(scope, payload.message_id, payload.signal)
+            await msg.ack()
+            return
         except Exception:
             logger.error("Failed to process discord feedback signal", exc_info=True)
             if hasattr(msg, "nak") and callable(msg.nak):

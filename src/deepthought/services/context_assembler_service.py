@@ -20,6 +20,8 @@ from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
 from .conversation_intent import conversation_signals, is_discord_request
 from .contribution_policy import explicit_silence_request
+from .discord_preferences import preference_write, STYLES
+from .memory_scope import channel_memory_key
 
 if TYPE_CHECKING:  # pragma: no cover
     from .db_manager import DBManager
@@ -193,7 +195,24 @@ class ContextAssemblerService:
     async def _load_adaptation_state(self, request: dict[str, Any]) -> dict[str, Any]:
         # Legacy adaptation is global by user; do not import it into Discord.
         if is_discord_request(request):
-            return {}
+            scope = channel_memory_key(request.get("channel_id"), request.get("author_id"))
+            if not scope:
+                return {}
+            write = preference_write(request)
+            try:
+                if write:
+                    await self._db.set_discord_preference(*write)
+                style = await asyncio.wait_for(
+                    self._db.get_discord_preference(scope),
+                    timeout=max(0.25, self._adaptation_state_timeout_seconds),
+                )
+                state = {"discord_preference": style} if style in STYLES else {}
+                if write:
+                    state["preference_command_status"] = "saved" if style == write[1] else "superseded"
+                return state
+            except Exception:
+                logger.warning("Scoped preference unavailable", exc_info=True)
+                return {"preference_command_status": "unverified"} if write else {}
         principal = request.get("author_id") or request.get("user_id")
         if not isinstance(principal, str) or not principal.strip():
             return {}
@@ -619,7 +638,12 @@ class ContextAssemblerService:
                 ]
         elif provider_name == "social":
             social = provider_payload.get("social_signals", provider_payload)
-            payload["social_signals"] = social if isinstance(social, dict) else {}
+            existing_social = payload.get("social_signals")
+            if isinstance(existing_social, dict) and "conversation_intent" in existing_social:
+                # Preserve authoritative turn intent and scoped settings.
+                payload["social_signals"] = existing_social
+            else:
+                payload["social_signals"] = social if isinstance(social, dict) else {}
         elif provider_name == "perception":
             payload["multimodal_interpretations"] = self._normalize_multimodal(
                 provider_payload.get("multimodal_interpretations", provider_payload)
@@ -695,6 +719,14 @@ class ContextAssemblerService:
         social_signals = self._merge_adaptation_into_social_signals(
             social_signals, adaptation_state
         )
+        if is_discord_request(request):
+            # Only the typed preference may affect Discord response style.
+            style = adaptation_state.get("discord_preference")
+            if isinstance(style, str) and style in STYLES:
+                social_signals["discord_preference"] = style
+            status = adaptation_state.get("preference_command_status")
+            if status in ("saved", "superseded", "unverified"):
+                social_signals["preference_command_status"] = status
 
         perception_payload = pending.provider_payloads.get("perception", {})
         multimodal = self._normalize_multimodal(

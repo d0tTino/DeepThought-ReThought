@@ -107,3 +107,21 @@ Current admission count is 13 versus 26 in legacy mode. These are synthetic
 policy results, not live model quality or actual compute savings. A separate
 hosted CI workflow runs without the full model stack or self-hosted runner.
 Expand with unseen scenarios, real replay and model/human-rated quality.
+
+
+## Checkpoint 8: explicit scoped adaptation
+
+Users may send `preference: concise`, `preference: detailed`,
+`preference: balanced` or `preference: reset` in a direct message or
+explicitly addressing the bot. The channel and author scope is exact;
+commands update a dedicated SQLite record using ordered Discord snowflakes
+to reject stale or duplicate deliveries. Only the typed style is used in
+the prompt. Reset is a tombstone, not deletion of conversation history.
+Commands are excluded from new durable episode ingestion.
+Only a thumbs-up/down from the intended recipient of a known delivered
+message is accepted as a scoped rating, first vote per response wins.
+Ratings are stored separately and deliberately do not infer style or change
+trust, affinity, source weights or training data. Existing Discord feedback
+events no longer enter the global feedback adaptation path. Other legacy
+outcome/correction producers still require audit. The delivery association
+cache is process-local; ratings after restart may be unavailable.

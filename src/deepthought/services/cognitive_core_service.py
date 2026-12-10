@@ -39,6 +39,7 @@ from .base import BaseService
 from .db_manager import DBManager
 from .input_enrichment_service import InputEnrichmentService
 from .memory_scope import PREFIX, channel_memory_key, requires_channel_scope
+from .discord_preferences import preference_command
 from ..memory.scoped_recall import recall_episodes
 
 logger = logging.getLogger(__name__)
@@ -641,7 +642,7 @@ class CognitiveCoreService(BaseService):
                 graph_evidence_bundles: dict[str, Any] = {}
                 if memory_key is not None:
                     scored = self._lifecycle_policy.score_event(user_input)
-                    if user_input.strip():
+                    if user_input.strip() and preference_command(user_input) is None:
                         await self._db.store_discord_episode(
                             scope=memory_key, input_id=input_id, text=user_input,
                             observed_at=turn_timestamp, salience=scored.salience,
