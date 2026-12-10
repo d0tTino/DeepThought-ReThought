@@ -201,12 +201,15 @@ class ContextAssemblerService:
             write = preference_write(request)
             try:
                 if write:
-                    await self._db.set_discord_preference(*write)
+                    await asyncio.wait_for(
+                        self._db.set_discord_preference(*write),
+                        timeout=max(0.25, self._adaptation_state_timeout_seconds),
+                    )
                 style = await asyncio.wait_for(
                     self._db.get_discord_preference(scope),
                     timeout=max(0.25, self._adaptation_state_timeout_seconds),
                 )
-                state = {"discord_preference": style} if style in STYLES else {}
+                state = {"discord_preference": style} if isinstance(style, str) and style in STYLES else {}
                 if write:
                     state["preference_command_status"] = "saved" if style == write[1] else "superseded"
                 return state

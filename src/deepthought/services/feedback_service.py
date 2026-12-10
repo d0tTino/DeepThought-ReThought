@@ -155,7 +155,8 @@ class FeedbackService(BaseService):
             # or feed the training-tuple exporter.
             if payload.signal_type == "scoped_rating":
                 scope = rating_scope(payload.metadata, payload.author_id)
-                if scope and payload.message_id and payload.signal in {"positive", "negative"}:
+                if (scope and payload.message_id and payload.signal in {"positive", "negative"}
+                        and payload.confidence == 1.0):
                     await self._db.record_discord_rating(scope, payload.message_id, payload.signal)
             await msg.ack()
             return

@@ -590,8 +590,24 @@ class RemoteLLM:
             cite_or_ask_required = should_clarify
 
             logger.info("RemoteLLM generating for %s", input_id)
+            preference_status = social_signals.get("preference_command_status")
+            preference_style = social_signals.get("discord_preference")
             if conversation_intent.get("explicit_silence") is True:
                 candidates = []
+            elif preference_status in ("saved", "superseded", "unverified"):
+                if preference_status == "saved" and preference_style == "reset":
+                    confirmation = "Cleared your saved response-style preference for this channel."
+                elif preference_status == "saved" and preference_style in ("concise", "balanced", "detailed"):
+                    confirmation = f"Saved your {preference_style} response-style preference for this channel."
+                elif preference_status == "superseded":
+                    confirmation = "A newer preference already superseded that command."
+                else:
+                    confirmation = "I couldn't verify that your preference was saved."
+                candidates = [ResponseCandidate(
+                    text=confirmation, confidence=0.95,
+                    source=f"{self._source_name}:preference_confirmation",
+                    safety_passed=True,
+                )]
             elif should_clarify:
                 candidates = [
                     ResponseCandidate(

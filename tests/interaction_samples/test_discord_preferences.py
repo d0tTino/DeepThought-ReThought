@@ -2,6 +2,11 @@
 import sqlite3
 import unittest
 
+import sys
+from pathlib import Path
+
+# Match the standalone benchmark: avoid initializing optional model packages.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "deepthought"))
 from services.discord_preferences import (
     PREFERENCE_SCHEMA, PREFERENCE_UPSERT, RATING_SCHEMA, RATING_INSERT,
     preference_command, preference_write, rating_for_emoji, rating_scope,
