@@ -340,3 +340,23 @@ current-chain assessment and checks the stored evidence chain.
 An invalid assessment preserves the captured source without claiming a revised
 conclusion. No autonomous file selection, cross-revision comparison, or
 independent validation of logical entailment. Source selection remains explicit.
+
+
+## Checkpoint 19: conversational commitment interface
+
+A verified one-to-one DM supports conservative, whole-message natural
+requests over the same commitment store. Examples: "show me my tasks",
+"what should I work on next?", "what is the status of task 123?",
+"show me the evidence for task 123". "Add a task to ..." or "keep track of
+this task: ..." creates a temporary scoped draft, not a commitment.
+"Confirm task <draft ID>" records it atomically; "discard task <draft ID>"
+rejects it. Drafts expire after ten minutes, newer drafts supersede older
+ones, and replay/concurrency cannot create duplicate commitments. Plain
+"yes", quoted commands, ambiguous wording and nonmatching messages are
+not interpreted as permission. "Help me plan task <ID>" explains the
+explicit model-sharing command without invoking it. Natural requests are
+private-DM-only, skip the model/event bus, and ordinary unmatched conversation
+continues through the standard pipeline. Explicit commitment commands also
+remain available when the bus publisher is absent. This is intentionally
+a deterministic first interface rather than arbitrary intent classification;
+no natural-language external execution or destructive mutation is enabled.

@@ -29,6 +29,7 @@ from . import commitment_semantic_planning as semantic
 from . import commitment_research as research
 from . import commitment_investigation as investigation
 from . import commitment_followup as followup
+from . import commitment_conversation as commitment_conversation
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -554,10 +555,6 @@ class DiscordGatewayService(BaseService):
     async def handle_discord_message(self, message: Any) -> str | None:
         """Publish human-authored Discord messages as INPUT_RECEIVED events."""
 
-        if not self._publisher:
-            logger.warning("DiscordGatewayService publisher unavailable; dropping message")
-            return None
-
         payload = self.build_input_payload(message)
         if payload.author_is_bot:
             logger.debug("Ignoring bot-authored Discord message", extra={"author_id": payload.author_id})
@@ -571,6 +568,25 @@ class DiscordGatewayService(BaseService):
             # Commands are never forwarded to the model or memory providers.
             if decision.respond and decision.reason in ("addressed", "direct_message"):
                 await self._handle_commitment_command(message, payload, decision.reason)
+            return None
+        channel = getattr(message, "channel", None)
+        if (decision.respond and decision.reason in ("addressed", "direct_message")
+                and verified_private_channel(channel, payload.channel_id, payload.author_id)
+                and not payload.attachments and commitment_conversation.route(payload.user_input) is not None):
+            try:
+                response = await asyncio.to_thread(
+                    self._commitments.converse, channel_id=payload.channel_id, author_id=payload.author_id,
+                    message_id=payload.message_id, text=payload.user_input, private_dm=True,
+                    participation_reason=decision.reason,
+                )
+            except Exception:
+                logger.exception("Conversational commitment request failed")
+                response = "I could not verify that the task request succeeded."
+            if response is not None:
+                await channel.send(response)
+                return None
+        if not self._publisher:
+            logger.warning("DiscordGatewayService publisher unavailable; dropping conversation")
             return None
         payload.conversation_window = self._conversation_state.record_input(payload)
         if not decision.respond:

@@ -36,6 +36,8 @@ jobs:
         run: python -I tests/interaction_samples/test_commitment_investigation.py
       - name: Test iterative research and evidence revision
         run: python tests/interaction_samples/test_commitment_followup.py
+      - name: Test natural-language task interface and confirmation
+        run: python -I tests/interaction_samples/test_commitment_conversation.py
       - name: Export behavioral report
         if: always()
         run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json

@@ -24,6 +24,7 @@ from . import commitment_semantic_planning as semantic
 from . import commitment_research as research
 from . import commitment_investigation as investigation
 from . import commitment_followup as followup
+from . import commitment_conversation as conversation
 
 MAX_OPEN = 10
 MAX_TITLE = 120
@@ -97,7 +98,7 @@ class CommitmentStore:
         command = _strip_mention(text).split(":", 1)[1].strip()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 previous = db.execute(
@@ -114,6 +115,70 @@ class CommitmentStore:
                 )
                 return response
 
+    def converse(self, *, channel_id: str | None, author_id: str | None,
+                 message_id: str | None, text: str, private_dm: bool,
+                 participation_reason: str, now: float | None = None) -> str | None:
+        """Natural-language UI over the same scoped ledger."""
+        route = conversation.route(text)
+        scope = channel_memory_key(channel_id, author_id)
+        if (route is None or not scope or not private_dm or not _snowflake(message_id)
+                or participation_reason not in ("addressed", "direct_message")):
+            return None
+        assert message_id is not None
+        current = time.time() if now is None else now
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA
+                             + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA
+                             + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                previous = db.execute(
+                    "SELECT response FROM commitment_receipts WHERE scope=? AND command_id=?",
+                    (scope, message_id),
+                ).fetchone()
+                if previous:
+                    return str(previous[0])
+                response = self._converse(db, scope, message_id, route, current)
+                db.execute("INSERT INTO commitment_receipts VALUES(?,?,?)", (scope, message_id, response))
+                return response
+
+    @staticmethod
+    def _converse(db: sqlite3.Connection, scope: str, message_id: str,
+                  route: conversation.Route, now: float) -> str:
+        if route.kind == "read":
+            return CommitmentStore._apply(db, scope, message_id, route.argument, private_dm=True)
+        if route.kind == "invalid_title":
+            return "Please describe the task in 1–120 characters. Nothing was recorded."
+        if route.kind == "draft":
+            if not conversation.create_draft(db, scope, message_id, route.argument, now):
+                return "A newer task draft already exists. Nothing was recorded."
+            return (f"I can keep track of this task: {_display(route.argument)}. "
+                    f"To record it, say confirm task {message_id} within ten minutes. "
+                    f"Or say discard task {message_id}. No work has been authorized.")
+        if route.kind == "planning_help":
+            row = db.execute("SELECT status FROM commitments WHERE scope=? AND task_id=?",
+                             (scope, route.argument)).fetchone()
+            if not row or row[0] != "open":
+                return "No open task with that ID belongs to you here."
+            return (f"I can generate advisory alternatives for task {route.argument}. "
+                    "This sends its description to the configured planning model. "
+                    f"To explicitly request that, use commitment: propose {route.argument}. "
+                    "Nothing has been sent or authorized.")
+        if route.kind in ("confirm", "discard"):
+            response, title = conversation.resolve_draft(
+                db, scope, route.argument, message_id, now, confirm=route.kind == "confirm")
+            if title is None:
+                return response
+            count = db.execute("SELECT COUNT(*) FROM commitments WHERE scope=? AND status='open'",
+                               (scope,)).fetchone()[0]
+            if count >= MAX_OPEN:
+                return f"You already have {MAX_OPEN} open tasks. Close one first; draft not recorded."
+            response = CommitmentStore._apply(db, scope, message_id, "add " + title, private_dm=True)
+            conversation.consume(db, scope, route.argument)
+            return response
+        raise ValueError("Unknown conversation route")
+
     def begin_followup(self, *, channel_id: str | None, author_id: str | None,
                        message_id: str | None, text: str, private_dm: bool,
                        participation_reason: str) -> followup.Followup | None:
@@ -124,7 +189,7 @@ class CommitmentStore:
             return None
         assert message_id is not None
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return followup.begin(db, scope, target[0], message_id, target[1])
@@ -148,7 +213,7 @@ class CommitmentStore:
         task_id, repository, revision, path, question = target
         request = investigation.Request(scope, task_id, message_id, repository, revision, path, question)
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return request if investigation.begin(db, request) else None
@@ -170,7 +235,7 @@ class CommitmentStore:
             return None
         assert message_id is not None
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return research.begin(db, scope, target[0], message_id, target[1])
@@ -193,7 +258,7 @@ class CommitmentStore:
             return None
         assert message_id is not None
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 evidence = research.load(db, scope, task_id) if semantic.wants_evidence(text) else None
@@ -213,7 +278,7 @@ class CommitmentStore:
         if not self.path.exists():
             return False
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return process_due_job(db, time.time() if now is None else now)
@@ -222,7 +287,7 @@ class CommitmentStore:
         if not self.path.exists():
             return False
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return scan_once(db, time.time() if now is None else now)
@@ -231,7 +296,7 @@ class CommitmentStore:
         if not self.path.exists():
             return None
         with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
-            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA)
+            db.executescript(_SCHEMA + EXECUTION_SCHEMA + QUEUE_SCHEMA + NOTIFICATION_SCHEMA + DISCOVERY_SCHEMA + semantic.SCHEMA + research.SCHEMA + investigation.SCHEMA + followup.SCHEMA + conversation.SCHEMA)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 return claim_notification(db, time.time() if now is None else now)
