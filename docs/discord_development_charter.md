@@ -16,3 +16,16 @@ Use multi-party Discord replay scenarios, not text overlap alone. Track particip
 
 ## Current checkpoint
 The first change confines transient conversation history to actual Discord channel IDs, corrects attached-thread versus actual-thread routing, bounds memory, and adds regression fixtures. The legacy durable vector/graph/SQL and social paths remain unscoped or incompletely scoped; do not treat this checkpoint as complete privacy isolation. Audit ingress consent and downstream context fanout, then migrate storage and retrieval together. CI repair here is limited to obvious configuration defects; full workflow execution remains to be verified.
+
+
+## Checkpoint 2: durable conversational recall
+
+Discord-like input events now use an explicit channel-and-user namespace for
+relational and multimodal conversational memory. Legacy unscoped rows are not
+automatically imported. Shared vector and graph text ingestion/retrieval and
+offline search are bypassed on this path until their authorization model is
+implemented. The assembler forwards channel, thread, guild, message and recent
+turn context to downstream providers. Missing Discord scope fails closed.
+This is an intentionally conservative compatibility bridge, not a full
+authorization system: legacy API access, perception embeddings, social
+profiles, feedback adaptation, consent and deletion remain separate work.

@@ -493,3 +493,47 @@ async def test_handle_input_persists_and_retrieves_multimodal_memories():
     assert any("multimodal summary:" in fact for fact in retrieved["facts"])
     assert any("multimodal image event: user posted image attachment" in fact for fact in retrieved["facts"])
     assert retrieved["multimodal_memories"][0]["input_id"] == "img-1"
+
+
+@pytest.mark.asyncio
+async def test_discord_durable_recall_is_channel_and_user_scoped():
+    memory = DummyMemory()
+    memory.interactions.append("legacy private marker")
+    db = DummyDB()
+    await db.store_memory("alice", "legacy SQL marker")
+    service = CognitiveCoreService(DummyNATS(), DummyJS(), Settings(), memory=memory, db=db)
+    service._top_k = 8
+    service._publisher = DummyPublisher()
+
+    async def send(text, input_id, author_id, channel_id):
+        msg = DummyMsg(json.dumps({
+            "user_input": text, "input_id": input_id, "author_id": author_id,
+            "channel_id": channel_id, "message_id": input_id,
+        }))
+        await service._handle_input(msg)
+        assert msg.acked
+        return json.dumps(service._publisher.published[-1][1]["payload"]["retrieved_knowledge"])
+
+    await send("private DM marker", "a1", "alice", "dm")
+    await send("public channel marker", "a2", "alice", "public")
+    same = await send("remember?", "a3", "alice", "public")
+    assert "public channel marker" in same
+    assert "private DM marker" not in same
+    assert "legacy private marker" not in same
+    assert "legacy SQL marker" not in same
+
+    different_user = await send("remember?", "b1", "bob", "public")
+    assert "public channel marker" not in different_user
+    other_channel = await send("remember?", "a4", "alice", "other")
+    assert "public channel marker" not in other_channel
+    missing_scope = await send("remember?", "a5", "alice", None)
+    assert "private DM marker" not in missing_scope
+    assert memory.interactions == ["legacy private marker"]
+
+
+def test_discord_memory_keys_are_unambiguous():
+    from deepthought.services.memory_scope import channel_memory_key
+
+    assert channel_memory_key("a:b", "c") != channel_memory_key("a", "b:c")
+    assert channel_memory_key(None, "alice") is None
+    assert channel_memory_key("public", None) is None
