@@ -241,3 +241,23 @@ stale enable commands from undoing revocation. No unsolicited messages
 are sent by discovery. The rankings are deliberately heuristic and
 limited to ledger evidence; this is not general-purpose autonomous
 research or semantic reasoning over Discord conversations.
+
+
+## Checkpoint 14: advisory semantic planning
+
+An operator can explicitly configure `DISCORD_PLANNER_ENDPOINT` with a trusted
+HTTP responder using the existing text/n candidate contract. Disabled by
+default. In a verified private DM, `commitment: propose <ID>` sends only
+the selected open commitment's title to that configured backend. This may
+disclose that title to the endpoint operator; no other messages, identities,
+memory or ledger records are included. Two simultaneous requests at most,
+30-second timeout, no redirects and bounded response size. The model returns
+exactly two advisory alternatives, steps, observable completion criteria,
+tradeoffs and a recommendation. Strict schema validation rejects extra
+fields, invalid types, duplicate keys, excessive lengths and identical
+alternatives. No model output enters the executable plan or queue tables.
+`commitment: proposal <ID>` retrieves the latest saved draft. Versioned
+requests reject replay and late results, and closed commitments cannot
+receive a current draft. Interrupted requests remain pending until a new
+explicit request supersedes them. No automatic retry or unsolicited planning.
+The output is advisory, not independently verified factual reasoning.

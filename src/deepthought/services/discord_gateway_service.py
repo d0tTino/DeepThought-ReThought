@@ -25,6 +25,7 @@ from .participation_policy import ParticipationPolicy
 from .discord_preferences import rating_for_emoji
 from .discord_commitments import CommitmentStore, is_commitment_command
 from .commitment_notifications import verified_private_channel
+from . import commitment_semantic_planning as semantic
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,8 @@ class DiscordGatewayService(BaseService):
         self._commitments = commitment_store or CommitmentStore(
             os.getenv("DISCORD_COMMITMENTS_DB", "data/discord_commitments.sqlite3")
         )
+        self._semantic_planner_endpoint = os.getenv("DISCORD_PLANNER_ENDPOINT", "").strip()
+        self._semantic_planner_slots = asyncio.Semaphore(2)
         self._commitment_worker_task: asyncio.Task[None] | None = None
         self._commitment_worker_stop = asyncio.Event()
         self._pending_routes: dict[str, _PendingRoute] = {}
@@ -356,6 +359,48 @@ class DiscordGatewayService(BaseService):
             has_attachment=bool(payload.attachments),
         )
 
+    async def _semantic_proposal(self, payload: InputReceivedPayload, reason: str,
+                                 private_dm: bool) -> str:
+        if not private_dm:
+            return "Semantic planning is available only in a verified one-to-one DM."
+        if not self._semantic_planner_endpoint:
+            return "Semantic planning is disabled; an operator must configure DISCORD_PLANNER_ENDPOINT."
+        if self._semantic_planner_slots.locked():
+            return "The planner is busy. Please retry with a new command."
+        async with self._semantic_planner_slots:
+            request = await asyncio.to_thread(
+                self._commitments.begin_proposal,
+                channel_id=payload.channel_id, author_id=payload.author_id,
+                message_id=payload.message_id, text=payload.user_input,
+                participation_reason=reason, private_dm=private_dm,
+            )
+            if request is None:
+                return "No new proposal request was recorded for an open commitment in this DM."
+            raw = None
+            try:
+                import aiohttp
+                timeout = aiohttp.ClientTimeout(total=30)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.post(
+                        self._semantic_planner_endpoint,
+                        json={"text": semantic.prompt(request), "n": 1},
+                        allow_redirects=False,
+                    ) as response:
+                        if response.status != 200:
+                            raise ValueError("Planner backend rejected request")
+                        body = bytearray()
+                        async for chunk in response.content.iter_chunked(4096):
+                            body.extend(chunk)
+                            if len(body) > 65536:
+                                raise ValueError("Planner response exceeds limit")
+                        raw = semantic.extract_response(bytes(body))
+            except Exception:
+                logger.warning("Semantic proposal generation failed")
+            ready = await asyncio.to_thread(self._commitments.finish_proposal, request, raw)
+            if ready:
+                return f"Advisory alternatives saved. Use commitment: proposal {request.task_id}. No execution authorized."
+            return "No valid current proposal was saved. No execution authorized."
+
     async def _handle_commitment_command(
         self, message: Any, payload: InputReceivedPayload, reason: str,
     ) -> None:
@@ -364,6 +409,12 @@ class DiscordGatewayService(BaseService):
         if str(getattr(channel, "id", None)) != payload.channel_id or not callable(getattr(channel, "send", None)):
             return
         try:
+            private_dm = verified_private_channel(channel, payload.channel_id, payload.author_id)
+            if semantic.parse_command(payload.user_input):
+                response = await self._semantic_proposal(payload, reason, private_dm)
+                if response:
+                    await channel.send(response)
+                return
             response = await asyncio.to_thread(
                 self._commitments.execute,
                 channel_id=payload.channel_id, author_id=payload.author_id,
