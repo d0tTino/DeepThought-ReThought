@@ -153,10 +153,12 @@ def _format_evidence_refs(evidence: list[dict[str, object]]) -> str:
         span = item.get("span")
         time_range = item.get("time_range")
         locator = time_range if isinstance(time_range, dict) else span
+        observed_at = item.get("observed_at")
+        observed = f"; observed_at={observed_at}" if isinstance(observed_at, str) else ""
         lines.append(
             f"- [{evidence_id}] artifact={artifact_id}; modality={modality}; "
             f"locator={json.dumps(locator, sort_keys=True)}; confidence={conf_txt}; "
-            f"uncertainty={uncertainty}; method={method}"
+            f"uncertainty={uncertainty}; method={method}{observed}"
         )
     return "\n".join(lines) if lines else "- None"
 
