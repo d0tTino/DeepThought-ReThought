@@ -90,3 +90,20 @@ abstentions, suppresses subsequent duplicate deliveries in a bounded
 in-process cache and rejects mismatched pending delivery routes. This is
 not exactly-once delivery across restarts, not a calibrated truth score,
 and does not yet provide model-based contribution evaluation.
+
+
+## Checkpoint 7: behavioral regression benchmark
+
+Run `python -I tools/discord_policy_eval.py` from the repository root.
+The four scripted scenarios (29 turns) exercise the actual admission, intent
+and contribution policy functions, with simulated candidate scores and
+delivery. The CLI reports exact action/intent matches, unwanted replies,
+missed replies and inference admissions, and fails on regression.
+The fixed fixture initially scored 26/29; group acknowledgments incorrectly
+retained focus and DMs mentioning other users were rejected. Closing focus
+on unaddressed acknowledgments and prioritizing DM context fixes all three
+failures (29/29). Legacy admission mode scores 13/29 with 16 unwanted replies.
+Current admission count is 13 versus 26 in legacy mode. These are synthetic
+policy results, not live model quality or actual compute savings. A separate
+hosted CI workflow runs without the full model stack or self-hosted runner.
+Expand with unseen scenarios, real replay and model/human-rated quality.

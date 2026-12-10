@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import re
 
 from .contribution_policy import explicit_silence_request
+from .conversation_intent import conversation_signals
 
 
 @dataclass(frozen=True)
@@ -62,12 +63,15 @@ class ParticipationPolicy:
             return ParticipationDecision(True, "legacy_all")
         if mentioned or reply_to_bot:
             return ParticipationDecision(True, "addressed")
+        if direct_message:
+            return ParticipationDecision(True, "direct_message")
         if reply_to_other or mentions_other:
             self._focus.pop(channel_id, None)
             return ParticipationDecision(False, "addressed_elsewhere")
-        if direct_message:
-            return ParticipationDecision(True, "direct_message")
         if focus:
+            if conversation_signals(text)["mode"] == "acknowledgment":
+                self._focus.pop(channel_id, None)
+                return ParticipationDecision(False, "conversation_closed")
             return ParticipationDecision(True, "active_followup")
         if channel_id in self.ambient_channels and pace <= 8:
             last = self._ambient.get(channel_id)

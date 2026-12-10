@@ -1,0 +1,30 @@
+name: Discord policy benchmark
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  policy-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Evaluate deterministic conversational behavior
+        run: python -I tools/discord_policy_eval.py
+      - name: Export behavioral report
+        if: always()
+        run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: discord-policy-report
+          path: discord-policy-report.json

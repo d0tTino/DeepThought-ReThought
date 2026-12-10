@@ -1,0 +1,39 @@
+[
+  {"id":"group_etiquette","turns":[
+    {"text":"Anyone seen the new movie?","expect":"observe"},
+    {"text":"I saw it yesterday.","author_id":"bob","expect":"observe"},
+    {"text":"What do you think?","mentioned":true,"expect":"respond","intent":"question"},
+    {"text":"Could you explain further?","expect":"respond","intent":"help"},
+    {"text":"Thanks!","expect":"observe"},
+    {"text":"Anyway, I'm going home.","expect":"observe"},
+    {"text":"What about the ending?","reply_to_bot":true,"expect":"respond"},
+    {"text":"No, I disagree.","author_id":"bob","expect":"observe"},
+    {"text":"That's interesting.","expect":"observe"}
+  ]},
+  {"id":"private_chat","turns":[
+    {"text":"Can you help me?","direct_message":true,"expect":"respond","intent":"help"},
+    {"text":"What should I tell <@555>?","direct_message":true,"mentions_other":true,"expect":"respond","intent":"help"},
+    {"text":"I'm just venting, no advice please.","direct_message":true,"expect":"respond","intent":"listen"},
+    {"text":"Please stop replying.","direct_message":true,"expect":"observe"}
+  ]},
+  {"id":"ambient_quality","ambient_channels":["general"],"turns":[
+    {"text":"Does anyone know how to fix this?","score":0.45,"expect":"abstain"},
+    {"text":"Anyone know?","now":10,"expect":"observe"},
+    {"text":"Any ideas?","now":130,"score":0.94,"unsupported_evidence":0.2,"expect":"abstain"},
+    {"text":"Can anyone help?","now":260,"eligible":false,"expect":"abstain"},
+    {"text":"Could someone explain this?","now":390,"score":0.9,"expect":"respond"},
+    {"text":"Can anyone help?","author_id":"bob","now":520,"pace":12,"expect":"observe"},
+    {"text":"Any ideas?","channel_id":"other","now":650,"expect":"observe"}
+  ]},
+  {"id":"boundaries_and_focus","turns":[
+    {"text":"Hello!","mentioned":true,"expect":"respond"},
+    {"text":"Please leave me alone.","expect":"observe"},
+    {"text":"Moving on.","expect":"observe"},
+    {"text":"What does stop replying mean?","mentioned":true,"expect":"respond"},
+    {"text":"Can you expand?","channel_id":"another","expect":"observe"},
+    {"text":"Can you expand?","now":200,"expect":"observe"},
+    {"text":"What do you think?","reply_to_other":true,"expect":"observe"},
+    {"text":"","mentioned":true,"has_attachment":true,"expect":"respond"},
+    {"text":"hello","author_id":null,"expect":"observe"}
+  ]}
+]
