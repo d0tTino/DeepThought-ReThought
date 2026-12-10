@@ -322,3 +322,21 @@ Latest-request ordering and parent closure prevent stale writes.
 Synthetic tests cover data boundaries and persistence; live HTTP/model
 quality is not yet established. Hosted CI change detection drops unnecessary
 pip caching after its post-action failure blocked dependent jobs.
+
+
+## Checkpoint 18: iterative research and evidence revision
+
+After a successful initial file investigation, `commitment: followup <ID> <path>`
+explicitly authorizes an additional distinct file from the same repository
+and commit, keeping the original question. At most two follow-up rounds
+(three bounded files total). A model reassesses all collected sources with
+the previous verdict, explains its change or retention and identifies an
+unresolved question. Definite or changed verdicts require an exact citation
+from the newest file. All citations are validated against their respective
+source IDs and line numbers. Prior successful rounds are retained; incomplete
+rounds can be superseded by a newer command, and a new initial investigation
+starts a separate chain. `commitment: followups <ID> [1|2]` retrieves a
+current-chain assessment and checks the stored evidence chain.
+An invalid assessment preserves the captured source without claiming a revised
+conclusion. No autonomous file selection, cross-revision comparison, or
+independent validation of logical entailment. Source selection remains explicit.

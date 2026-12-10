@@ -28,6 +28,7 @@ from .commitment_notifications import verified_private_channel
 from . import commitment_semantic_planning as semantic
 from . import commitment_research as research
 from . import commitment_investigation as investigation
+from . import commitment_followup as followup
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -370,13 +371,16 @@ class DiscordGatewayService(BaseService):
         if self._research_slots.locked() or self._semantic_planner_slots.locked():
             return "The investigation tools are busy. Retry with a new command."
         async with self._research_slots, self._semantic_planner_slots:
-            request = await asyncio.to_thread(
-                self._commitments.begin_investigation, channel_id=payload.channel_id,
+            is_followup = followup.parse(payload.user_input) is not None
+            pending = await asyncio.to_thread(
+                self._commitments.begin_followup if is_followup else self._commitments.begin_investigation,
+                channel_id=payload.channel_id,
                 author_id=payload.author_id, message_id=payload.message_id,
                 text=payload.user_input, private_dm=private_dm, participation_reason=reason,
             )
-            if request is None:
-                return "No new investigation request was recorded for an open commitment."
+            if pending is None:
+                return "No new investigation request recorded. Follow-ups require an initial result, a new path and at most two rounds."
+            request = pending.request if is_followup else pending
             raw = None
             analysis = None
             try:
@@ -402,9 +406,11 @@ class DiscordGatewayService(BaseService):
                     research.extract(identity, await get(identity.url), datetime.now(timezone.utc).isoformat())
                     raw = await get(request.url)
                 snapshot = investigation.extract(request, raw)
+                model_prompt = (followup.prompt(pending, [*pending.sources, snapshot]) if is_followup
+                                else investigation.prompt(request, snapshot))
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
                     async with session.post(self._semantic_planner_endpoint,
-                                            json={"text": investigation.prompt(request, snapshot), "n": 1},
+                                            json={"text": model_prompt, "n": 1},
                                             allow_redirects=False) as response:
                         if response.status != 200:
                             raise ValueError("Investigation model unavailable")
@@ -416,6 +422,9 @@ class DiscordGatewayService(BaseService):
                         analysis = semantic.extract_response(bytes(body))
             except Exception:
                 logger.warning("File investigation did not produce a complete assessment")
+            if is_followup:
+                state = await asyncio.to_thread(self._commitments.finish_followup, pending, raw, analysis)
+                return f"Follow-up: {state}. Use commitment: followups {request.task_id} to inspect the result."
             state = await asyncio.to_thread(self._commitments.finish_investigation, request, raw, analysis)
             return f"Investigation: {state}. Use commitment: investigation {request.task_id} to inspect the result."
 
@@ -516,7 +525,7 @@ class DiscordGatewayService(BaseService):
             return
         try:
             private_dm = verified_private_channel(channel, payload.channel_id, payload.author_id)
-            if investigation.parse(payload.user_input):
+            if investigation.parse(payload.user_input) or followup.parse(payload.user_input):
                 response = await self._investigate_file(payload, reason, private_dm)
                 await channel.send(response)
                 return
