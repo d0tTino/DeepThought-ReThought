@@ -5,7 +5,7 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from time import monotonic
@@ -85,9 +85,17 @@ class _ConversationTurn:
 
 
 class _ConversationStateStore:
-    def __init__(self, *, window_size: int = 6) -> None:
+    """Recent conversation history, confined to the actual Discord channel.
+
+    Discord thread and DM channels have their own unique channel IDs. Never
+    merge history by author ID: being the same author does not grant the
+    current audience access to a different channel's conversation.
+    """
+
+    def __init__(self, *, window_size: int = 6, max_channels: int = 1024) -> None:
         self._window_size = max(1, window_size)
-        self._windows: dict[tuple[str, str], deque[_ConversationTurn]] = {}
+        self._max_channels = max(1, max_channels)
+        self._windows: OrderedDict[str, deque[_ConversationTurn]] = OrderedDict()
 
     def record_input(self, payload: InputReceivedPayload) -> list[dict[str, Any]]:
         turn = _ConversationTurn(
@@ -99,43 +107,19 @@ class _ConversationStateStore:
             message_id=payload.message_id,
             timestamp=payload.timestamp or datetime.now(timezone.utc).isoformat(),
         )
-        for key in self._scope_keys(payload.channel_id, payload.thread_id, payload.author_id):
-            window = self._windows.setdefault(key, deque(maxlen=self._window_size))
+        # A missing channel ID is not permission to share a fallback history.
+        if not payload.channel_id:
+            return [turn.as_payload()]
+        key = payload.channel_id
+        window = self._windows.setdefault(key, deque(maxlen=self._window_size))
+        if turn.message_id is None or not any(
+            previous.message_id == turn.message_id for previous in window
+        ):
             window.append(turn)
-        return self.window_for(payload.channel_id, payload.thread_id, payload.author_id)
-
-    def window_for(
-        self,
-        channel_id: str | None,
-        thread_id: str | None,
-        author_id: str | None,
-    ) -> list[dict[str, Any]]:
-        merged: list[_ConversationTurn] = []
-        seen: set[tuple[str | None, str]] = set()
-        for key in self._scope_keys(channel_id, thread_id, author_id):
-            for turn in self._windows.get(key, ()):  # deterministic scope priority
-                dedupe_key = (turn.message_id, turn.timestamp)
-                if dedupe_key in seen:
-                    continue
-                seen.add(dedupe_key)
-                merged.append(turn)
-        merged.sort(key=lambda turn: (turn.timestamp, turn.message_id or ""))
-        return [turn.as_payload() for turn in merged[-self._window_size:]]
-
-    @staticmethod
-    def _scope_keys(
-        channel_id: str | None,
-        thread_id: str | None,
-        author_id: str | None,
-    ) -> list[tuple[str, str]]:
-        keys: list[tuple[str, str]] = []
-        if thread_id:
-            keys.append(("thread", thread_id))
-        if channel_id:
-            keys.append(("channel", channel_id))
-        if author_id:
-            keys.append(("user", author_id))
-        return keys
+        self._windows.move_to_end(key)
+        while len(self._windows) > self._max_channels:
+            self._windows.popitem(last=False)
+        return [item.as_payload() for item in window]
 
 
 class DiscordGatewayService(BaseService):
@@ -191,7 +175,9 @@ class DiscordGatewayService(BaseService):
         guild = getattr(message, "guild", None)
         raw_attachments = getattr(message, "attachments", None)
         reference = getattr(message, "reference", None)
-        thread = getattr(message, "thread", None)
+        # message.thread is a thread attached to a parent-channel message,
+        # not necessarily the channel where that message was sent.
+        thread_id = getattr(channel, "id", None) if getattr(channel, "parent_id", None) is not None else None
         attachments = []
         if isinstance(raw_attachments, (list, tuple)):
             for attachment in raw_attachments:
@@ -219,7 +205,7 @@ class DiscordGatewayService(BaseService):
             reference_message_id=(
                 str(getattr(reference, "message_id", "")) if getattr(reference, "message_id", None) is not None else None
             ),
-            thread_id=(str(getattr(thread, "id", "")) if getattr(thread, "id", None) is not None else None),
+            thread_id=str(thread_id) if thread_id is not None else None,
             attachments=attachments or None,
         )
 

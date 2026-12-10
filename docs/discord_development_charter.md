@@ -1,0 +1,18 @@
+# DeepThought Discord development charter
+
+Goal: build a dependable, socially intelligent and useful Discord AI with a stable identity, evidence-backed memory, and permissioned agency.
+
+Canonical base: dev. Use the canonical Discord gateway and event-driven service graph, not the legacy example bot, as the product path. Recheck the latest branch before each change. Use focused pull requests, regressions, and reproducible evaluation.
+
+## Priority sequence
+1. Runtime reliability and privacy boundaries: green CI, channel-local recent history, explicit authorization scopes for durable retrieval and storage, migration of legacy data, delivery idempotency, deployment smoke tests.
+2. Participation and continuity: explicit reply/observe/silence decisions before expensive inference, correct addressee tracking, assistant-turn history, bounded queues, natural group conversation.
+3. Memory and social intelligence: provenance, correction, expiry and consent; no hidden inference presented as fact; preserve stable persona without covert manipulation.
+4. Useful tools and proactive assistance: scoped permissions, auditable actions, task execution, follow-ups and scheduling.
+5. Multimodal and voice capabilities with explicit opt-in.
+
+## Acceptance criteria
+Use multi-party Discord replay scenarios, not text overlap alone. Track participation precision/recall, unauthorized context exposure (zero in adversarial fixtures), factual attribution, correction handling, duplicate delivery, latency, token cost, and recovery after restart. Prefer measured improvements over added complexity.
+
+## Current checkpoint
+The first change confines transient conversation history to actual Discord channel IDs, corrects attached-thread versus actual-thread routing, bounds memory, and adds regression fixtures. The legacy durable vector/graph/SQL and social paths remain unscoped or incompletely scoped; do not treat this checkpoint as complete privacy isolation. Audit ingress consent and downstream context fanout, then migrate storage and retrieval together. CI repair here is limited to obvious configuration defects; full workflow execution remains to be verified.

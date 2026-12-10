@@ -164,7 +164,7 @@ def test_handle_discord_message_publishes_input_received(monkeypatch):
         reference=SimpleNamespace(message_id=66),
         thread=SimpleNamespace(id=999),
         author=SimpleNamespace(id=5, name="alice", display_name="Alice", bot=False),
-        channel=SimpleNamespace(id=123),
+        channel=SimpleNamespace(id=999, parent_id=123),
         guild=SimpleNamespace(id=7),
         attachments=[
             SimpleNamespace(
@@ -183,7 +183,7 @@ def test_handle_discord_message_publishes_input_received(monkeypatch):
     assert subject == EventSubjects.INPUT_RECEIVED
     assert use_js is True
     assert payload["payload"]["user_input"] == "hello"
-    assert payload["payload"]["channel_id"] == "123"
+    assert payload["payload"]["channel_id"] == "999"
     assert payload["payload"]["reference_message_id"] == "66"
     assert payload["payload"]["thread_id"] == "999"
     assert payload["payload"]["attachments"] is not None
@@ -202,9 +202,8 @@ def test_handle_discord_message_includes_bounded_recent_window(monkeypatch):
             content=f"turn-{idx}",
             id=200 + idx,
             author=SimpleNamespace(id=5, name="alice", display_name="Alice", bot=False),
-            channel=SimpleNamespace(id=123),
+            channel=SimpleNamespace(id=999, parent_id=123),
             guild=SimpleNamespace(id=7),
-            thread=SimpleNamespace(id=999),
         )
         run(service.handle_discord_message(message))
 
@@ -496,3 +495,60 @@ def test_ranked_response_egress_policy_escalates_ambiguous_confidence(monkeypatc
     telemetry = [item for item in service._publisher.published if item[0] == "dtr.telemetry.egress_policy.v1"]
     assert telemetry
     assert telemetry[0][1]["payload"]["decision_action"] == "escalate"
+
+
+def test_conversation_history_isolated_by_actual_channel(monkeypatch):
+    service, _, _ = build_service(monkeypatch)
+
+    def publish(text, message_id, author_id, channel, guild=None, attached_thread=None):
+        message = SimpleNamespace(
+            content=text, id=message_id,
+            author=SimpleNamespace(id=author_id, bot=False),
+            channel=channel, guild=guild, thread=attached_thread,
+        )
+        run(service.handle_discord_message(message))
+        return service._publisher.published[-1][1]["payload"]
+
+    guild = SimpleNamespace(id=7)
+    parent = SimpleNamespace(id=123)
+    first_thread = SimpleNamespace(id=999, parent_id=123)
+    second_thread = SimpleNamespace(id=998, parent_id=123)
+    private = publish("private DM", 1, 5, SimpleNamespace(id=400))
+    assert private["conversation_window"][0]["text"] == "private DM"
+    parent_event = publish("parent message", 2, 5, parent, guild, first_thread)
+    assert parent_event["thread_id"] is None
+    assert [turn["text"] for turn in parent_event["conversation_window"]] == ["parent message"]
+
+    first = publish("thread one", 3, 5, first_thread, guild)
+    assert first["thread_id"] == "999"
+    assert [turn["text"] for turn in first["conversation_window"]] == ["thread one"]
+    sibling = publish("thread two", 4, 5, second_thread, guild)
+    assert [turn["text"] for turn in sibling["conversation_window"]] == ["thread two"]
+    other = publish("other guild", 5, 5, SimpleNamespace(id=222), SimpleNamespace(id=8))
+    assert [turn["text"] for turn in other["conversation_window"]] == ["other guild"]
+
+    continuation = publish("another participant", 6, 8, first_thread, guild)
+    assert [turn["text"] for turn in continuation["conversation_window"]] == [
+        "thread one", "another participant",
+    ]
+    assert continuation["recent_turn_summary"] == "thread one"
+
+
+def test_conversation_store_bounds_channels_and_deduplicates():
+    from deepthought.eda.events import InputReceivedPayload
+    from deepthought.services.discord_gateway_service import _ConversationStateStore
+
+    store = _ConversationStateStore(window_size=2, max_channels=2)
+
+    def record(text, channel, message):
+        return store.record_input(InputReceivedPayload(
+            user_input=text, channel_id=channel, message_id=message, author_id="5",
+        ))
+
+    record("first", "1", "10")
+    assert len(record("first", "1", "10")) == 1
+    record("second channel", "2", "20")
+    record("third channel", "3", "30")
+    assert [turn["text"] for turn in record("new", "1", "11")] == ["new"]
+    assert [turn["text"] for turn in record("unscoped", None, "40")] == ["unscoped"]
+    assert [turn["text"] for turn in record("another unscoped", None, "41")] == ["another unscoped"]
