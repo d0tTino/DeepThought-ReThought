@@ -51,7 +51,7 @@ def parse_command(text: str) -> str | None:
 
 
 def wants_evidence(text: str) -> bool:
-    return parse_command(text) is not None and text.strip().casefold().endswith(" evidence")
+    return parse_command(text) is not None and bool(re.search(r"\s+evidence\s*$", text, re.I))
 
 
 def prompt(request: PlanningRequest) -> str:

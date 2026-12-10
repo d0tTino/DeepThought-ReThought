@@ -72,6 +72,7 @@ class ResearchTests(unittest.TestCase):
 
     def test_planner_uses_evidence_only_with_explicit_opt_in(self):
         self.assertIsNone(self.store.begin_proposal(**self.args("propose 10 evidence", 19)))
+        self.assertTrue(p.wants_evidence("commitment: propose 10\tevidence"))
         self.assertTrue(self.store.finish_research(self.begin(), source(), STAMP))
         plain = self.store.begin_proposal(**self.args("propose 10", 21))
         self.assertIsNone(plain.evidence)

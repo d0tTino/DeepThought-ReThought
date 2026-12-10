@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   detect_changes:
-    runs-on: ["self-hosted", "linux"]
+    runs-on: ubuntu-latest
     outputs:
       code_changed: ${{ steps.diff.outputs.changed }}
     steps:
