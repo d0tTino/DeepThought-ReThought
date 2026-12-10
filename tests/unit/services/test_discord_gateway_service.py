@@ -598,3 +598,45 @@ def test_gateway_reply_to_other_does_not_trigger_generation(monkeypatch):
     assert run(service.handle_discord_message(msg)) is None
     msg.reference.resolved.author = client.user
     assert run(service.handle_discord_message(msg))
+
+
+def test_abstention_closes_route_without_delivery(monkeypatch):
+    service, _, client = build_service(monkeypatch)
+    msg = DummyMsg(ResponseRankedPayload(
+        final_response="", input_id="silent", channel_id="123",
+        disposition="abstain", abstention_reason="explicit_boundary",
+    ).to_json())
+    run(service._handle_ranked_response(msg))
+    assert msg.acked and not msg.nacked
+    assert client.channel.messages == []
+    late = DummyMsg(ResponseRankedPayload(
+        final_response="late", input_id="silent", channel_id="123",
+    ).to_json())
+    run(service._handle_ranked_response(late))
+    assert late.acked and client.channel.messages == []
+
+
+def test_duplicate_delivery_is_suppressed(monkeypatch):
+    service, _, client = build_service(monkeypatch)
+    data = ResponseRankedPayload(
+        final_response="once", input_id="same", channel_id="123",
+    ).to_json()
+    for _ in range(2):
+        msg = DummyMsg(data)
+        run(service._handle_ranked_response(msg))
+        assert msg.acked
+    assert len(client.channel.messages) == 1
+
+
+def test_mismatched_route_does_not_deliver(monkeypatch):
+    from deepthought.services.discord_gateway_service import _PendingRoute
+
+    service, _, client = build_service(monkeypatch)
+    service._pending_routes["r"] = _PendingRoute("123", "10", None, "5")
+    wrong = DummyMsg(ResponseRankedPayload(
+        final_response="wrong", input_id="r", channel_id="999",
+    ).to_json())
+    run(service._handle_ranked_response(wrong))
+    assert wrong.acked
+    assert client.thread.messages == []
+    assert "r" in service._pending_routes

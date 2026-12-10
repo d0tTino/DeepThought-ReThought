@@ -23,6 +23,7 @@ from ..eda.publisher import Publisher, publish_enveloped
 from ..eda.subscriber import Subscriber
 from . import moderation
 from .policy_engine import VersionedPolicyEngine
+from .contribution_policy import abstention_reason
 
 logger = logging.getLogger(__name__)
 
@@ -363,7 +364,26 @@ class SelectorService:
             final_source = "selector_fallback"
             selected_policy_artifacts = []
 
+        selected_diag = next(
+            (item for item in diagnostics if ranked_candidates
+             and item.get("text") == ranked_candidates[0].text
+             and item.get("source") == ranked_candidates[0].source
+             and not item.get("rejection_reasons")), {},
+        )
+        abstain = abstention_reason(
+            state.social_intent_hints, eligible=bool(ranked_candidates),
+            score=final_confidence,
+            unsupported_evidence=float(selected_diag.get("factor_scores", {}).get("unsupported_evidence_penalty", 0.0)),
+        )
+        if abstain:
+            final_response = ""
+            final_source = "selector_abstain"
+            fallback_reason = abstain
+            final_confidence = 0.0
+            selected_policy_artifacts = []
         ranked_payload = ResponseRankedPayload(
+            disposition="abstain" if abstain else "respond",
+            abstention_reason=abstain,
             final_response=final_response,
             input_id=state.input_id,
             user_id=state.author_id or state.user_id,
@@ -373,7 +393,7 @@ class SelectorService:
             confidence=final_confidence,
             source=final_source,
             interaction_policy={**(state.interaction_policy or {}), "policy_version": self._policy_engine.VERSION},
-            candidates=ranked_candidates,
+            candidates=[] if abstain else ranked_candidates,
         )
         envelope = EventEnvelope.build(
             subject=EventSubjects.RESPONSE_RANKED,
@@ -394,6 +414,7 @@ class SelectorService:
             "chosen_source": final_source,
             "selected_confidence": final_confidence,
             "fallback_reason": fallback_reason,
+            "disposition": ranked_payload.disposition,
             "chosen_policy_artifacts": selected_policy_artifacts,
             "policy_version": self._policy_engine.VERSION,
             "window_seconds": self._window_seconds,

@@ -18,7 +18,8 @@ from ..eda.contracts import EventEnvelope, decode_payload_or_envelope
 from ..eda.events import ContextAssembledPayload, EventSubjects
 from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
-from .conversation_intent import is_discord_request
+from .conversation_intent import conversation_signals, is_discord_request
+from .contribution_policy import explicit_silence_request
 
 if TYPE_CHECKING:  # pragma: no cover
     from .db_manager import DBManager
@@ -678,6 +679,14 @@ class ContextAssemblerService:
         social_signals = social_payload.get("social_signals", social_payload)
         if not isinstance(social_signals, dict):
             social_signals = {}
+        if is_discord_request(request):
+            # The request is authoritative even if the social provider timed out.
+            intent = conversation_signals(
+                str(request.get("user_input", "")),
+                participation_reason=request.get("participation_reason"),
+            )
+            intent["explicit_silence"] = explicit_silence_request(str(request.get("user_input", "")))
+            social_signals = {"conversation_intent": intent}
         adaptation_state = (
             request.get("adaptation_state")
             if isinstance(request.get("adaptation_state"), dict)

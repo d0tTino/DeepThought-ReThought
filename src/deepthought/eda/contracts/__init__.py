@@ -248,7 +248,12 @@ def validate_response_candidates_payload(data: Dict[str, Any]) -> Dict[str, Any]
 
 
 def validate_response_ranked_payload(data: Dict[str, Any]) -> Dict[str, Any]:
-    _expect_type(data, "final_response", str)
+    response = _expect_type(data, "final_response", str)
+    disposition = data.get("disposition", "respond")
+    if disposition not in ("respond", "abstain"):
+        raise ValueError("Invalid response disposition")
+    if disposition == "abstain" and (response or not isinstance(data.get("abstention_reason"), str) or not data["abstention_reason"].strip()):
+        raise ValueError("Abstention requires empty response and a reason")
     for optional_text_field in ("reply_to_message_id", "thread_id"):
         value = data.get(optional_text_field)
         if value is not None and not isinstance(value, str):

@@ -74,3 +74,19 @@ The assembler skips unscoped adaptation for Discord-origin requests. Social
 and perception providers decode canonical envelopes and propagate trace and
 causation IDs; late context updates reject explicit mismatched traces.
 This does not implement full scoped social learning or model-based abstention.
+
+
+## Checkpoint 6: explicit silence and contribution judgment
+
+Standalone requests for silence stop admission when directed at the bot or
+during its active conversation. The assembler reconstructs authoritative
+turn-local intent even if the social provider is absent. The responder
+forwards these hints to selection and avoids model calls for explicit silence.
+The selector can emit an explicit abstain disposition with no message text.
+Opt-in unsolicited contributions require a non-rejected candidate, no
+unsupported-evidence penalty, and a heuristic ranking score of at least 0.75.
+Direct requests retain existing fallback behavior. The gateway acknowledges
+abstentions, suppresses subsequent duplicate deliveries in a bounded
+in-process cache and rejects mismatched pending delivery routes. This is
+not exactly-once delivery across restarts, not a calibrated truth score,
+and does not yet provide model-based contribution evaluation.

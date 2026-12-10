@@ -333,6 +333,8 @@ class ResponseRankedPayload(EventPayload):
     thread_id: Optional[str] = None
     interaction_policy: Optional[Dict[str, Any]] = None
     candidates: list[ResponseCandidate] = field(default_factory=list)
+    disposition: str = "respond"
+    abstention_reason: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ResponseRankedPayload":
@@ -347,6 +349,8 @@ class ResponseRankedPayload(EventPayload):
         ]
         return cls(
             final_response=data["final_response"],
+            disposition=data.get("disposition", "respond"),
+            abstention_reason=data.get("abstention_reason"),
             input_id=data.get("input_id"),
             user_id=data.get("user_id"),
             channel_id=data.get("channel_id"),

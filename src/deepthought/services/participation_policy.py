@@ -5,6 +5,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import re
 
+from .contribution_policy import explicit_silence_request
+
 
 @dataclass(frozen=True)
 class ParticipationDecision:
@@ -53,6 +55,9 @@ class ParticipationPolicy:
         if focus and (focus[0] != author_id or now - focus[1] > self.followup_seconds):
             self._focus.pop(channel_id, None)
             focus = None
+        if explicit_silence_request(text) and (mentioned or reply_to_bot or direct_message or focus):
+            self._focus.pop(channel_id, None)
+            return ParticipationDecision(False, "explicit_boundary")
         if self.legacy_all:
             return ParticipationDecision(True, "legacy_all")
         if mentioned or reply_to_bot:

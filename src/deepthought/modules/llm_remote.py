@@ -550,6 +550,10 @@ class RemoteLLM:
                 author_id = user_id
             if user_input is None:
                 raise ValueError("ContextAssembled payload missing required non-empty user_input")
+            social_signals = data.get("social_signals")
+            social_signals = social_signals if isinstance(social_signals, dict) else {}
+            conversation_intent = social_signals.get("conversation_intent")
+            conversation_intent = conversation_intent if isinstance(conversation_intent, dict) else {}
             prompt = _build_generation_prompt(
                 user_input=user_input,
                 facts=facts,
@@ -575,7 +579,9 @@ class RemoteLLM:
             cite_or_ask_required = should_clarify
 
             logger.info("RemoteLLM generating for %s", input_id)
-            if should_clarify:
+            if conversation_intent.get("explicit_silence") is True:
+                candidates = []
+            elif should_clarify:
                 candidates = [
                     ResponseCandidate(
                         text=_build_clarifying_question(multimodal_interpretations),
@@ -613,6 +619,7 @@ class RemoteLLM:
                 channel_id=channel_id,
                 timestamp=None,
                 context_confidence=(data.get("confidence") if isinstance(data.get("confidence"), dict) else None),
+                social_intent_hints={"conversation_intent": conversation_intent} if conversation_intent else None,
             )
             envelope = EventEnvelope.build(
                 subject=EventSubjects.RESPONSE_CANDIDATES,

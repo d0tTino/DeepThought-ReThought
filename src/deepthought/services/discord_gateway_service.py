@@ -175,6 +175,8 @@ class DiscordGatewayService(BaseService):
         )
         self._participation_counts: Counter[str] = Counter()
         self._sent_message_ids: OrderedDict[str, str] = OrderedDict()
+        self._terminal_inputs: OrderedDict[str, None] = OrderedDict()
+        self._delivery_inflight: set[str] = set()
         self._clock = clock
         self._sleep = sleeper
         self._recent_channel_activity: dict[str, list[float]] = {}
@@ -659,16 +661,45 @@ class DiscordGatewayService(BaseService):
             timeout=10.0,
         )
 
+    def _complete_input(self, input_id: str | None) -> None:
+        if input_id:
+            self._pending_routes.pop(input_id, None)
+            self._terminal_inputs[input_id] = None
+            self._terminal_inputs.move_to_end(input_id)
+            while len(self._terminal_inputs) > 4096:
+                self._terminal_inputs.popitem(last=False)
+
     async def _handle_ranked_response(self, msg: Msg) -> None:
         action = "ack"
+        inflight_id = None
         try:
             data = json.loads(msg.data.decode())
             if not isinstance(data, dict):
                 raise ValueError("ResponseRanked payload must be a dict")
             decoded_payload, _meta = decode_payload_or_envelope(EventSubjects.RESPONSE_RANKED, data)
             payload = ResponseRankedPayload.from_dict(decoded_payload)
+            input_id = payload.input_id
+            if input_id and input_id in self._terminal_inputs:
+                return await msg.ack()
+            if input_id and input_id in self._delivery_inflight:
+                return await msg.nak()
+            route = self._pending_routes.get(input_id or "")
+            if route and (
+                (payload.channel_id is not None and payload.channel_id != route.channel_id)
+                or (payload.thread_id is not None and payload.thread_id != route.thread_id)
+                or (payload.author_id is not None and payload.author_id != route.author_id)
+                or (payload.reply_to_message_id is not None and payload.reply_to_message_id != route.source_message_id)
+            ):
+                logger.warning("Rejecting mismatched ranked response route for %s", input_id)
+                return await msg.ack()
+            if payload.disposition == "abstain":
+                self._complete_input(input_id)
+                return await msg.ack()
             if not payload.final_response:
                 raise ValueError("final_response is required")
+            if input_id:
+                self._delivery_inflight.add(input_id)
+                inflight_id = input_id
 
             policy_artifacts = self._collect_policy_artifacts(payload)
             egress_decision = self._policy_engine.evaluate_egress(
@@ -682,6 +713,7 @@ class DiscordGatewayService(BaseService):
                     decision_reason=egress_decision.reason,
                     decision_action=egress_decision.action,
                 )
+                self._complete_input(input_id)
                 action = "ack"
                 return await msg.ack()
 
@@ -702,8 +734,7 @@ class DiscordGatewayService(BaseService):
                     interaction_metadata=payload.interaction_policy,
                 )
                 if sent:
-                    if payload.input_id:
-                        self._pending_routes.pop(payload.input_id, None)
+                    self._complete_input(payload.input_id)
                 elif hasattr(msg, "nak") and callable(msg.nak):
                     action = "nak"
                 else:
@@ -717,6 +748,10 @@ class DiscordGatewayService(BaseService):
         except Exception:
             logger.error("Failed to handle ranked response", exc_info=True)
             action = "nak"
+
+        finally:
+            if inflight_id:
+                self._delivery_inflight.discard(inflight_id)
 
         if action == "nak" and hasattr(msg, "nak") and callable(msg.nak):
             await msg.nak()
