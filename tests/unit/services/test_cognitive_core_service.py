@@ -205,6 +205,7 @@ class DummyDB:
         self.affinity_user_ids = []
         self.perceptions = []
         self.multimodal_memories = []
+        self.discord_episodes = {}
 
     async def store_memory(self, user_id, memory, topic="", sentiment_score=None):
         self.memory_user_ids.append(user_id)
@@ -226,6 +227,15 @@ class DummyDB:
         if limit is not None:
             memories = memories[: int(limit)]
         return [("", m) for m in memories]
+
+    async def store_discord_episode(self, **row):
+        self.discord_episodes.setdefault((row["scope"], row["input_id"]), row)
+
+    async def recall_discord_episodes(self, scope, *, limit=256):
+        return [
+            row for row in reversed(list(self.discord_episodes.values()))
+            if row["scope"] == scope
+        ][:limit]
 
     async def store_multimodal_memory(self, payload):
         self.multimodal_memories = [p for p in self.multimodal_memories if p.get("input_id") != payload.get("input_id")]

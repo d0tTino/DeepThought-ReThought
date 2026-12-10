@@ -29,3 +29,17 @@ turn context to downstream providers. Missing Discord scope fails closed.
 This is an intentionally conservative compatibility bridge, not a full
 authorization system: legacy API access, perception embeddings, social
 profiles, feedback adaptation, consent and deletion remain separate work.
+
+
+## Checkpoint 3: source-backed episodic recall
+
+A dedicated SQLite episode table uses exact channel/user scope and input ID as
+its primary key. The Discord path ranks up to 256 prior messages with lexical
+TF-IDF cosine similarity, intent hints, recency and salience, excluding the
+current input. Typed conversational facts are reconstructed from selected
+episodes with original source IDs and evidence metadata, not stored in the
+shared graph. The existing whole-text SHA-1 embedding function is not semantic
+and is not used here. No neural embedding model is required for this checkpoint.
+Old unscoped or provisional scoped SQL records are not automatically imported.
+Retention, consent, stronger semantic ranking and scoped graph traversal remain
+future work.

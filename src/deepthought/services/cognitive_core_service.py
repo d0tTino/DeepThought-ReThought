@@ -39,6 +39,7 @@ from .base import BaseService
 from .db_manager import DBManager
 from .input_enrichment_service import InputEnrichmentService
 from .memory_scope import PREFIX, channel_memory_key, requires_channel_scope
+from ..memory.scoped_recall import recall_episodes
 
 logger = logging.getLogger(__name__)
 
@@ -627,6 +628,7 @@ class CognitiveCoreService(BaseService):
             if not scoped and memory_key.startswith(PREFIX):
                 raise ValueError("Reserved Discord memory namespace")
             turn_timestamp = datetime.now(timezone.utc).isoformat()
+            recall_evidence: list[dict[str, Any]] = []
             if scoped:
                 # Fail closed: shared vector and graph backends have no audience
                 # authorization contract yet. Preserve scoped SQL continuity.
@@ -640,11 +642,16 @@ class CognitiveCoreService(BaseService):
                 if memory_key is not None:
                     scored = self._lifecycle_policy.score_event(user_input)
                     if user_input.strip():
-                        await self._db.store_memory(
-                            memory_key, user_input[:1000], topic=f"tier:{scored.tier}"
+                        await self._db.store_discord_episode(
+                            scope=memory_key, input_id=input_id, text=user_input,
+                            observed_at=turn_timestamp, salience=scored.salience,
                         )
-                    db_facts = await self._db_context(
-                        resolved_user_id=memory_key, channel_id=channel_id
+                    rows = await self._db.recall_discord_episodes(memory_key)
+                    db_facts, graph_facts, recall_evidence = recall_episodes(
+                        rows, scope=memory_key, query=user_input,
+                        exclude_input_id=input_id,
+                        limit=min(self._top_k, self._retrieval_policy.durable_user_facts),
+                        extract=extract_typed_fact_triples_from_turn,
                     )
                     multimodal_payload = _build_multimodal_memory_payload(
                         input_id=input_id,
@@ -741,7 +748,7 @@ class CognitiveCoreService(BaseService):
                 user_input=user_input,
             )
             durable_user_facts = self._normalize_fact_entries(
-                [*db_facts, *multimodal_facts, *memory_facts, *vector_facts]
+                [*multimodal_facts, *db_facts, *memory_facts, *vector_facts]
             )
             topic_memory = self._normalize_fact_entries(graph_facts)
             continuity_summaries = self._channel_thread_continuity(
@@ -777,6 +784,7 @@ class CognitiveCoreService(BaseService):
                     "recent_turn_summary": recent_turn_summary,
                     "multimodal_memories": multimodal_memories[: self._top_k],
                     "graph_evidence_bundles": graph_evidence_bundles,
+                    "evidence": recall_evidence,
                 },
                 user_input=user_input,
                 input_id=input_id,

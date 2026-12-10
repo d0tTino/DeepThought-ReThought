@@ -63,6 +63,20 @@ class DBManager:
 
     CREATE_TABLE_QUERIES = [
         """
+        CREATE TABLE IF NOT EXISTS discord_memory_episodes (
+            scope TEXT NOT NULL,
+            input_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            salience REAL NOT NULL,
+            PRIMARY KEY(scope, input_id)
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_discord_episodes_scope_time
+        ON discord_memory_episodes(scope, observed_at DESC, input_id DESC)
+        """,
+        """
         CREATE TABLE IF NOT EXISTS interactions (
             user_id TEXT,
             target_id TEXT,
@@ -850,6 +864,37 @@ class DBManager:
             (str(source_id), str(target_id)),
         )
         await self._db.commit()
+
+    async def store_discord_episode(
+        self, *, scope: str, input_id: str, text: str, observed_at: str, salience: float,
+    ) -> None:
+        """Persist a message exactly once within its authorized recall scope."""
+        if not scope or not input_id or not text.strip():
+            raise ValueError("Scoped episode requires scope, input ID and text")
+        await self.connect()
+        assert self._db
+        await self._db.execute(
+            "INSERT OR IGNORE INTO discord_memory_episodes "
+            "(scope, input_id, text, observed_at, salience) VALUES (?, ?, ?, ?, ?)",
+            (scope, input_id, text[:MAX_MEMORY_LENGTH], observed_at, salience),
+        )
+        await self._db.commit()
+
+    async def recall_discord_episodes(
+        self, scope: str, *, limit: int = 256,
+    ) -> list[dict[str, Any]]:
+        """Load only episodes from one exact scope, newest first."""
+        if not scope or limit <= 0:
+            return []
+        await self.connect()
+        assert self._db
+        async with self._db.execute(
+            "SELECT scope, input_id, text, observed_at, salience "
+            "FROM discord_memory_episodes WHERE scope=? "
+            "ORDER BY observed_at DESC, input_id DESC LIMIT ?",
+            (scope, min(256, limit)),
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
 
     async def recall_user(self, user_id: int, limit: int | None = None):
         await self.connect()
