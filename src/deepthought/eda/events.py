@@ -159,6 +159,7 @@ class InputReceivedPayload(EventPayload):
     conversation_window: list[Dict[str, Any]] = field(default_factory=list)
     recent_turn_summary: Optional[str] = None
     discord_origin: bool = False
+    participation_reason: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "InputReceivedPayload":
@@ -178,6 +179,7 @@ class InputReceivedPayload(EventPayload):
             "thread_id": data.get("thread_id"),
             "recent_turn_summary": data.get("recent_turn_summary"),
             "discord_origin": data.get("discord_origin") is True,
+            "participation_reason": data.get("participation_reason"),
         }
         conversation_window = data.get("conversation_window")
         normalized["conversation_window"] = conversation_window if isinstance(conversation_window, list) else []

@@ -18,6 +18,7 @@ from ..eda.contracts import EventEnvelope, decode_payload_or_envelope
 from ..eda.events import ContextAssembledPayload, EventSubjects
 from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
+from .conversation_intent import is_discord_request
 
 if TYPE_CHECKING:  # pragma: no cover
     from .db_manager import DBManager
@@ -189,6 +190,9 @@ class ContextAssemblerService:
         self._lock = asyncio.Lock()
 
     async def _load_adaptation_state(self, request: dict[str, Any]) -> dict[str, Any]:
+        # Legacy adaptation is global by user; do not import it into Discord.
+        if is_discord_request(request):
+            return {}
         principal = request.get("author_id") or request.get("user_id")
         if not isinstance(principal, str) or not principal.strip():
             return {}
@@ -387,6 +391,7 @@ class ContextAssemblerService:
             "channel_id": payload.get("channel_id"),
             "guild_id": payload.get("guild_id"),
             "discord_origin": payload.get("discord_origin") is True,
+            "participation_reason": payload.get("participation_reason"),
             "message_id": payload.get("message_id"),
             "thread_id": payload.get("thread_id"),
             "conversation_window": payload.get("conversation_window"),
@@ -559,6 +564,8 @@ class ContextAssemblerService:
                         recent is not None
                         and provider_name in recent.missing_at_publish
                         and recent.expires_at >= loop_now
+                        and (not recent.trace_id or not response_trace_id
+                             or recent.trace_id == response_trace_id)
                     ):
                         late_update_entry = recent
                         recent.payload = self._merge_late_provider_payload(

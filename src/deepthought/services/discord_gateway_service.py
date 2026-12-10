@@ -309,6 +309,7 @@ class DiscordGatewayService(BaseService):
         logger.debug("Discord participation decision: %s", decision.reason)
         if not decision.respond:
             return None
+        payload.participation_reason = decision.reason
         if payload.conversation_window:
             recent_user_turns = [
                 turn.get("text", "")

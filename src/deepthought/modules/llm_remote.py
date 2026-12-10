@@ -193,6 +193,21 @@ def _build_generation_prompt(
     policy_hints = social.get("persona_policy_hints")
     if isinstance(policy_hints, dict) and policy_hints:
         hints.append(f"- Persona policy hints: {json.dumps(policy_hints, sort_keys=True)}")
+    conversation_intent = social.get("conversation_intent")
+    if isinstance(conversation_intent, dict):
+        mode = conversation_intent.get("mode")
+        guidance = {
+            "listen": "Listen and acknowledge; avoid unsolicited advice.",
+            "respect_boundary": "Respect the requested boundary; do not prolong the exchange.",
+            "help": "Offer practical help directly, without assuming hidden motives.",
+            "acknowledgment": "A brief acknowledgment suffices; do not manufacture a new topic.",
+            "question": "Answer the question; avoid inventing a hidden motive.",
+            "conversation": "Match the natural conversation without overinterpreting it.",
+        }
+        if isinstance(mode, str) and mode in guidance:
+            hints.append(f"- Turn-local conversational guidance: {guidance[mode]}")
+        if conversation_intent.get("participation_reason") == "opt_in_open_question":
+            hints.append("- You are joining an open group question; be concise and do not claim personal familiarity.")
     hints_block = "\n".join(hints) if hints else "- None"
 
     multimodal = multimodal_interpretations if isinstance(multimodal_interpretations, dict) else {}

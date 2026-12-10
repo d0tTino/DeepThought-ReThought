@@ -60,3 +60,17 @@ Successful deliveries add assistant turns to that window. Decision counters
 expose reasons without logging message contents. This is deterministic
 admission, not an autonomous task planner or learned social model. Existing
 egress routing, consent, retention, and social adaptation still need review.
+
+
+## Checkpoint 5: turn-local social cognition and envelope interoperability
+
+Canonical Discord social requests now bypass global affinity/trust, persona
+mutation and social graph writes. Instead, conservative turn-local cues
+distinguish explicit venting, requests for help, boundaries, acknowledgments
+and questions. The admission reason accompanies the request. The response
+prompt receives fixed guidance, not user-provided instructions masquerading
+as social metadata. Legacy non-Discord social behavior is retained.
+The assembler skips unscoped adaptation for Discord-origin requests. Social
+and perception providers decode canonical envelopes and propagate trace and
+causation IDs; late context updates reject explicit mismatched traces.
+This does not implement full scoped social learning or model-based abstention.

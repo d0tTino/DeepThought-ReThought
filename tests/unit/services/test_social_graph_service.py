@@ -235,3 +235,33 @@ async def test_social_signals_include_summarized_context_and_channel_norms(tmp_p
     assert await db.get_edge_weight("u-1", "u-3", "interaction", channel_id="c-1") > 0
     assert await db.get_edge_weight("u-1", "u-4", "interaction", channel_id="c-1") > 0
     await db.close()
+
+
+@pytest.mark.asyncio
+async def test_discord_social_envelope_is_turn_local_and_correlated():
+    from deepthought.eda.contracts import EventEnvelope
+
+    class ForbiddenDB:
+        def __getattr__(self, name):
+            raise AssertionError(f"unexpected global social DB access: {name}")
+
+    service = SocialGraphService(db_manager=ForbiddenDB())
+    service._publisher = RecordingPublisher()
+    envelope = EventEnvelope.build(
+        subject=EventSubjects.SOCIAL_SIGNALS_REQUESTED,
+        payload={"input_id": "discord-1", "user_input": "I'm just venting",
+                 "author_id": "alice", "channel_id": "public", "discord_origin": True,
+                 "participation_reason": "addressed"},
+        producer="test",
+    )
+    msg = DummyMsg(json.dumps(envelope.__dict__))
+    await service._handle_social_signals_requested(msg)
+    assert msg.acked and not msg.naked
+    assert len(service._publisher.calls) == 1
+    subject, event, _, _ = service._publisher.calls[0]
+    assert subject == EventSubjects.SOCIAL_SIGNALS_RETRIEVED
+    assert event["trace_id"] == envelope.trace_id
+    assert event["causation_id"] == envelope.event_id
+    signals = event["payload"]["social_signals"]
+    assert signals["conversation_intent"]["mode"] == "listen"
+    assert "trust" not in signals and "durable_user_model" not in signals
