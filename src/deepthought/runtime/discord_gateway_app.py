@@ -69,10 +69,10 @@ class DiscordGatewayRuntime:
         async def on_message(message: Any) -> None:
             if not self._should_route_message(message):
                 return
-            await gateway.handle_discord_message(message)
+            input_id = await gateway.handle_discord_message(message)
             content = str(getattr(message, "content", "")).lower()
-            if content.startswith("correction:") or content.startswith("fix:"):
-                await gateway.handle_discord_correction(message)
+            if input_id and (content.startswith("correction:") or content.startswith("fix:")):
+                await gateway.handle_discord_correction(message, input_id=input_id)
 
         @client.event
         async def on_message_edit(before: Any, after: Any) -> None:

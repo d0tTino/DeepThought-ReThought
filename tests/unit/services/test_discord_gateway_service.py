@@ -8,6 +8,7 @@ import pytest
 from deepthought.eda.contracts import EventEnvelope
 from deepthought.eda.events import EventSubjects, ResponseRankedPayload
 from deepthought.services.discord_gateway_service import DiscordGatewayService
+from deepthought.services.participation_policy import ParticipationPolicy
 
 
 def run(coro):
@@ -139,7 +140,7 @@ class DummyDiscordClient:
         return channel
 
 
-def build_service(monkeypatch):
+def build_service(monkeypatch, participation_policy=None):
     import deepthought.services.base as base_mod
 
     fake_clock = FakeClock()
@@ -152,6 +153,7 @@ def build_service(monkeypatch):
         discord_client=discord_client,
         clock=fake_clock,
         sleeper=fake_clock.sleep,
+        participation_policy=participation_policy or ParticipationPolicy(legacy_all=True),
     )
     return service, fake_clock, discord_client
 
@@ -552,3 +554,47 @@ def test_conversation_store_bounds_channels_and_deduplicates():
     assert [turn["text"] for turn in record("new", "1", "11")] == ["new"]
     assert [turn["text"] for turn in record("unscoped", None, "40")] == ["unscoped"]
     assert [turn["text"] for turn in record("another unscoped", None, "41")] == ["another unscoped"]
+
+
+def test_gateway_admits_only_addressed_and_active_turns(monkeypatch):
+    service, clock, client = build_service(monkeypatch, ParticipationPolicy())
+    client.user = SimpleNamespace(id=77)
+    channel = SimpleNamespace(id=123)
+    guild = SimpleNamespace(id=7)
+
+    def message(text, mid, uid=5, mentions=(), reference=None):
+        return SimpleNamespace(
+            content=text, id=mid, author=SimpleNamespace(id=uid, bot=False),
+            channel=channel, guild=guild, mentions=list(mentions), reference=reference,
+        )
+
+    assert run(service.handle_discord_message(message("ordinary conversation", 1))) is None
+    assert service._publisher.published == []
+    assert service._pending_routes == {}
+    addressed = message("can you help?", 2, mentions=[client.user])
+    assert run(service.handle_discord_message(addressed))
+    assert service._publisher.published[-1][1]["payload"]["conversation_window"][0]["text"] == "ordinary conversation"
+
+    run(service._send_channel_message(
+        "123", content="Of course", reply_to_message_id=None, thread_id=None,
+        author_id="5", interaction_metadata=None,
+    ))
+    assert run(service.handle_discord_message(message("tell me more", 3)))
+    turns = service._publisher.published[-1][1]["payload"]["conversation_window"]
+    assert any(turn["role"] == "assistant" and turn["text"] == "Of course" for turn in turns)
+    assert run(service.handle_discord_message(message("human interruption", 4, uid=6))) is None
+    assert run(service.handle_discord_message(message("another chat", 5))) is None
+    assert service.participation_counts == {"observe": 3, "addressed": 1, "active_followup": 1}
+
+
+def test_gateway_reply_to_other_does_not_trigger_generation(monkeypatch):
+    service, _, client = build_service(monkeypatch, ParticipationPolicy())
+    client.user = SimpleNamespace(id=77)
+    msg = SimpleNamespace(
+        content="what do you think?", id=10, author=SimpleNamespace(id=5, bot=False),
+        channel=SimpleNamespace(id=123), guild=SimpleNamespace(id=7),
+        reference=SimpleNamespace(message_id=8, resolved=SimpleNamespace(author=SimpleNamespace(id=9))),
+    )
+    assert run(service.handle_discord_message(msg)) is None
+    msg.reference.resolved.author = client.user
+    assert run(service.handle_discord_message(msg))

@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from contextlib import asynccontextmanager
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from time import monotonic
@@ -20,6 +21,7 @@ from ..eda.events import DiscordFeedbackSignalPayload, EventSubjects, InputRecei
 from ..eda.publisher import publish_enveloped
 from .base import BaseService
 from .human_interaction_policy import HumanInteractionPolicy
+from .participation_policy import ParticipationPolicy
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -37,7 +39,7 @@ class _PartialMessageLike(Protocol):
 class _Channel(Protocol):
     id: int
 
-    async def send(self, content: str, **kwargs: Any) -> None:
+    async def send(self, content: str, **kwargs: Any) -> Any:
         ...
 
     def get_partial_message(self, message_id: int) -> _PartialMessageLike:
@@ -107,10 +109,21 @@ class _ConversationStateStore:
             message_id=payload.message_id,
             timestamp=payload.timestamp or datetime.now(timezone.utc).isoformat(),
         )
+        return self._record_turn(turn)
+
+    def record_assistant(self, *, channel_id: str, text: str, message_id: str | None,
+                         author_id: str | None, thread_id: str | None) -> None:
+        self._record_turn(_ConversationTurn(
+            role="assistant", text=text, author_id=author_id, channel_id=channel_id,
+            thread_id=thread_id, message_id=message_id,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+        ))
+
+    def _record_turn(self, turn: _ConversationTurn) -> list[dict[str, Any]]:
         # A missing channel ID is not permission to share a fallback history.
-        if not payload.channel_id:
+        if not turn.channel_id:
             return [turn.as_payload()]
-        key = payload.channel_id
+        key = turn.channel_id
         window = self._windows.setdefault(key, deque(maxlen=self._window_size))
         if turn.message_id is None or not any(
             previous.message_id == turn.message_id for previous in window
@@ -137,6 +150,7 @@ class DiscordGatewayService(BaseService):
         connect_retries: int = 1,
         connect_timeout: float = 2.0,
         interaction_policy: HumanInteractionPolicy | None = None,
+        participation_policy: ParticipationPolicy | None = None,
         clock: Callable[[], float] = monotonic,
         sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -151,6 +165,16 @@ class DiscordGatewayService(BaseService):
         self._pending_routes: dict[str, _PendingRoute] = {}
         self._message_input_index: dict[str, str] = {}
         self._interaction_policy = interaction_policy or HumanInteractionPolicy()
+        ambient_channels = frozenset(
+            item.strip() for item in os.getenv("DISCORD_AMBIENT_CHANNEL_IDS", "").split(",")
+            if item.strip()
+        )
+        self._participation = participation_policy or ParticipationPolicy(
+            ambient_channels=ambient_channels,
+            legacy_all=os.getenv("DISCORD_PARTICIPATION_MODE", "").lower() == "all",
+        )
+        self._participation_counts: Counter[str] = Counter()
+        self._sent_message_ids: OrderedDict[str, str] = OrderedDict()
         self._clock = clock
         self._sleep = sleeper
         self._recent_channel_activity: dict[str, list[float]] = {}
@@ -234,6 +258,38 @@ class DiscordGatewayService(BaseService):
         count = self._familiarity_counts.get((channel_id, author_id), 0)
         return min(count / 8.0, 1.0)
 
+    @property
+    def participation_counts(self) -> dict[str, int]:
+        return dict(self._participation_counts)
+
+    def _participation_decision(self, message: Any, payload: InputReceivedPayload):
+        bot = getattr(self._discord_client, "user", None)
+        bot_id = str(bot.id) if getattr(bot, "id", None) is not None else None
+        mentions = {
+            str(user.id) for user in (getattr(message, "mentions", None) or [])
+            if getattr(user, "id", None) is not None
+        }
+        reference = getattr(message, "reference", None)
+        resolved_author = getattr(getattr(reference, "resolved", None), "author", None)
+        resolved_id = getattr(resolved_author, "id", None)
+        reference_id = payload.reference_message_id
+        reply_to_bot = bool(reference_id and (
+            (bot_id is not None and resolved_id is not None and str(resolved_id) == bot_id)
+            or self._sent_message_ids.get(reference_id) == payload.channel_id
+        ))
+        # An unresolved reply is not permission to interrupt another person.
+        return self._participation.decide(
+            channel_id=payload.channel_id, author_id=payload.author_id,
+            text=payload.user_input, now=self._clock(),
+            direct_message=payload.guild_id is None,
+            mentioned=bot_id is not None and bot_id in mentions,
+            reply_to_bot=reply_to_bot,
+            reply_to_other=bool(reference_id and not reply_to_bot),
+            mentions_other=bool(mentions - ({bot_id} if bot_id else set())),
+            pace=self._estimate_channel_pace(payload.channel_id),
+            has_attachment=bool(payload.attachments),
+        )
+
     async def handle_discord_message(self, message: Any) -> str | None:
         """Publish human-authored Discord messages as INPUT_RECEIVED events."""
 
@@ -248,6 +304,11 @@ class DiscordGatewayService(BaseService):
 
         payload.conversation_window = self._conversation_state.record_input(payload)
         self._record_inbound_activity(channel_id=payload.channel_id, author_id=payload.author_id)
+        decision = self._participation_decision(message, payload)
+        self._participation_counts[decision.reason] += 1
+        logger.debug("Discord participation decision: %s", decision.reason)
+        if not decision.respond:
+            return None
         if payload.conversation_window:
             recent_user_turns = [
                 turn.get("text", "")
@@ -539,7 +600,22 @@ class DiscordGatewayService(BaseService):
         if reference is not None:
             send_kwargs["reference"] = reference
         async with self._typing_scope(channel, decision.typing_seconds):
-            await channel.send(content, **send_kwargs)
+            sent_message = await channel.send(content, **send_kwargs)
+        actual_channel_id = str(channel.id)
+        sent_id = getattr(sent_message, "id", None)
+        bot_id = getattr(getattr(self._discord_client, "user", None), "id", None)
+        if sent_id is not None:
+            self._sent_message_ids[str(sent_id)] = actual_channel_id
+            self._sent_message_ids.move_to_end(str(sent_id))
+            while len(self._sent_message_ids) > 4096:
+                self._sent_message_ids.popitem(last=False)
+        self._conversation_state.record_assistant(
+            channel_id=actual_channel_id, text=content,
+            message_id=str(sent_id) if sent_id is not None else None,
+            author_id=str(bot_id) if bot_id is not None else None,
+            thread_id=thread_id,
+        )
+        self._participation.record_reply(actual_channel_id, author_id, self._clock())
         self._set_cooldown(cooldown_keys, decision.cooldown_seconds)
         return True
 

@@ -43,3 +43,20 @@ and is not used here. No neural embedding model is required for this checkpoint.
 Old unscoped or provisional scoped SQL records are not automatically imported.
 Retention, consent, stronger semantic ranking and scoped graph traversal remain
 future work.
+
+
+## Checkpoint 4: conversational participation
+
+The gateway now makes a local admission decision before publishing a request
+for cognitive inference. Default behavior: direct messages, bot mentions,
+replies to the bot, and same-user follow-ups within 90 seconds of a successful
+bot delivery. Another speaker or a reply addressed elsewhere ends the focus.
+Optional DISCORD_AMBIENT_CHANNEL_IDS (comma-separated channel IDs) admits
+explicit open questions only in low-traffic channels, at most once per channel
+per 120 seconds. DISCORD_PARTICIPATION_MODE=all restores legacy admission.
+Observed messages remain in the bounded channel-local recent window; they do
+not independently initiate durable ingestion, perception, or generation.
+Successful deliveries add assistant turns to that window. Decision counters
+expose reasons without logging message contents. This is deterministic
+admission, not an autonomous task planner or learned social model. Existing
+egress routing, consent, retention, and social adaptation still need review.
