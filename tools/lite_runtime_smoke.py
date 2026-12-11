@@ -114,6 +114,29 @@ async def main():
                     ordered=sorted(durations)
                     p95=ordered[max(0, int(len(ordered)*.95+.999)-1)]
                     print(f"Lite load: turns={len(durations)} channels={len(load_channels)} elapsed_s={elapsed:.3f} throughput_tps={len(durations)/elapsed:.2f} p50_ms={statistics.median(durations)*1000:.1f} p95_ms={p95*1000:.1f}")
+                    # A context deadline can allow delivery before the memory
+                    # provider finishes. Wait for committed rows independently
+                    # of reply delivery, before unsubscribing the provider.
+                    verify = DBManager(path)
+                    drain_start = time.monotonic()
+                    try:
+                        async def wait_for_memory():
+                            while True:
+                                counts = []
+                                for channel in load_channels:
+                                    rows = await verify.recall_discord_episodes(
+                                        channel_memory_key(str(channel.id),str(channel.recipient.id)))
+                                    counts.append(len(rows))
+                                if counts == [3] * len(load_channels):
+                                    return
+                                assert all(count <= 3 for count in counts), counts
+                                if time.monotonic()-drain_start > 5:
+                                    raise AssertionError(f"Memory backlog did not settle: {counts}")
+                                await asyncio.sleep(.02)
+                        await asyncio.wait_for(wait_for_memory(), timeout=6)
+                    finally:
+                        await verify.close()
+                    print(f"Lite persistence completion: {len(load_channels)*3} rows verified, extra_wait_ms={(time.monotonic()-drain_start)*1000:.1f}")
                 finally:
                     await gateway.stop()
             db=DBManager(path)

@@ -709,3 +709,5 @@ and p95 observed latency. These synthetic short-run measurements exclude
 actual inference, real Discord network and typing delays, are not a hardware
 capacity claim, and do not prove constant total process or database memory.
 Outage handling and restart durability require separate validation.
+
+One initial load run completed delivery before all memory rows were visible. The smoke now checks persistence independently with a bounded wait before shutdown and still verifies all rows after closing the runtime. This measures backlog completion, not a guarantee of graceful production shutdown or synchronous recall under burst load.
