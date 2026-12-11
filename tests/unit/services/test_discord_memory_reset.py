@@ -44,7 +44,8 @@ def test_reset_requires_explicit_confirmation_and_affects_only_exact_scope(tmp_p
     add(path,other,"10")
     reset=MemoryReset(path,enabled=True)
     assert not ask(reset,"reset",20).cleared
-    assert counts(path,scope)==(1,1)
+    assert add(path,scope,None,"unversioned-before-confirm")==1
+    assert counts(path,scope)==(2,1)
     assert not ask(reset,"confirm-reset 20",21,author_id="789").cleared
     assert not ask(reset,"confirm-reset 20",21,private_dm=False).cleared
     assert ask(reset,"confirm-reset 20",22).cleared

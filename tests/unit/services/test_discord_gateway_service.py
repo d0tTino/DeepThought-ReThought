@@ -787,3 +787,42 @@ def test_memory_inspection_routes_only_private_commands_without_event_bus(monkey
     assert not service._publisher.published
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM discord_memory_episodes").fetchone()[0] == 1
+
+
+def test_memory_reset_clears_dm_context_and_pending_routes(monkeypatch, tmp_path):
+    import sqlite3
+    from deepthought.services.discord_memory_reset import MemoryReset, SCHEMA
+    from deepthought.memory.durable_reports import SCHEMA as DURABLE_SCHEMA
+    from deepthought.services.discord_commitments import CommitmentStore
+    from deepthought.services.memory_scope import channel_memory_key
+
+    service, _, client = build_service(monkeypatch, ParticipationPolicy())
+    service._commitments = CommitmentStore(tmp_path / "commitments.sqlite3")
+    path = tmp_path / "memory.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE discord_memory_episodes(scope TEXT,input_id TEXT,text TEXT,observed_at TEXT,salience REAL)")
+        db.execute(DURABLE_SCHEMA)
+        db.execute(SCHEMA)
+        db.execute("INSERT INTO discord_memory_episodes VALUES(?,?,?,?,?)",
+                   (channel_memory_key("123", "5"), "1", "Old private memory", "2026-12-11", 1))
+    service._memory_reset = MemoryReset(path, enabled=True)
+    client.channel.type = "private"
+    author = SimpleNamespace(id=5, name="alice", display_name="Alice", bot=False)
+    client.channel.recipient = author
+
+    def message(content, mid):
+        return SimpleNamespace(content=content, id=mid, author=author,
+                               channel=client.channel, guild=None, attachments=[])
+
+    old = run(service.handle_discord_message(message("Old private memory", 100)))
+    assert old in service._pending_routes
+    run(service.handle_discord_message(message("memory: reset", 101)))
+    assert "Nothing has been removed yet" in client.channel.messages[-1][0]
+    assert old in service._pending_routes
+    run(service.handle_discord_message(message("memory: confirm-reset 101", 102)))
+    assert "Removed 1 saved text episodes" in client.channel.messages[-1][0]
+    assert old not in service._pending_routes
+    assert "123" not in service._conversation_state._windows
+    assert len(service._publisher.published) == 1
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM discord_memory_episodes").fetchone()[0] == 0

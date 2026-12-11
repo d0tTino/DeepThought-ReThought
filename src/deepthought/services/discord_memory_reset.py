@@ -26,7 +26,7 @@ INSERT_EPISODE = """
 INSERT OR IGNORE INTO discord_memory_episodes(scope,input_id,text,observed_at,salience)
 SELECT ?,?,?,?,?
 WHERE NOT EXISTS (
-    SELECT 1 FROM discord_text_memory_resets WHERE scope=? AND cutoff >= ?
+    SELECT 1 FROM discord_text_memory_resets WHERE scope=? AND cutoff > '00000000000000000000' AND cutoff >= ?
 )
 """
 TTL = 600
