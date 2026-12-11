@@ -536,3 +536,5 @@ This is candidate sampling, not model reasoning effort or token limits;
 the backend may ignore n. No quality/latency improvement is claimed without
 a live benchmark. Defaults off pending deployment evaluation. Hosted tests
 load actual RemoteLLM with a fake backend and publisher.
+
+The current-turn echo and exact channel/participant bookkeeping emitted by the core are permitted; any other retrieved fact retains the full candidate budget. This avoids making the optimization unreachable on ordinary first turns.

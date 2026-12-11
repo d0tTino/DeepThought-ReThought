@@ -37,7 +37,17 @@ def choose(*, enabled: bool, configured: int, text: str,
         return full
     if social.get("discord_preference") == "detailed" or social.get("preference_command_status"):
         return full
-    if facts or evidence or recent_summary:
+    if evidence or recent_summary:
+        return full
+    # Core always emits current-turn and channel bookkeeping. They are not
+    # recalled knowledge. Allow only exact strings derived from this request.
+    allowed_facts = {
+        f"[recent_episodic_turns] user: {' '.join(text.split())}",
+        f"[channel_thread_continuity] channel focus: channel:{channel_id}",
+        f"[channel_thread_continuity] thread focus: thread:{channel_id}",
+        f"[channel_thread_continuity] active participants: {author_id}",
+    }
+    if any(fact not in allowed_facts for fact in facts):
         return full
     if conversation_window is not None:
         if not isinstance(conversation_window, list) or len(conversation_window) > 1:
@@ -45,7 +55,8 @@ def choose(*, enabled: bool, configured: int, text: str,
         if conversation_window and (
             not isinstance(conversation_window[0], dict)
             or conversation_window[0].get("role") != "user"
-            or conversation_window[0].get("text", "").strip() != text.strip()
+            or not isinstance(conversation_window[0].get("text"), str)
+            or conversation_window[0]["text"].strip() != text.strip()
         ):
             return full
     # Require the assembler's affirmative text-only marker, not merely a

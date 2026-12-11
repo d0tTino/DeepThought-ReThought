@@ -141,3 +141,27 @@ async def test_complex_request_uses_original_budget():
     msg = Msg(text="Explain the architecture")
     await remote._handle_context_event(msg)
     assert msg.acked and remote._backend.calls == [3]
+
+
+def test_core_bookkeeping_is_not_mistaken_for_historical_knowledge():
+    facts = ["[recent_episodic_turns] user: Hello!",
+             "[channel_thread_continuity] channel focus: channel:123",
+             "[channel_thread_continuity] active participants: 456"]
+    window = [{"role":"user","text":"Hello!","author_id":"456"}]
+    assert choose(**inputs(facts=facts, conversation_window=window)).candidates == 1
+    assert choose(**inputs(facts=[*facts,"[durable_user_facts] a prior preference"],
+                           conversation_window=window)).candidates == 3
+    assert choose(**inputs(facts=facts, conversation_window=[{"role":"user","text":None}])).candidates == 3
+
+
+@pytest.mark.asyncio
+async def test_real_handler_accepts_canonical_current_turn_bookkeeping():
+    remote = responder([[{"text":"Hello!"}]])
+    msg = Msg(facts=["[recent_episodic_turns] user: Hello!",
+                     "[channel_thread_continuity] channel focus: channel:123",
+                     "[channel_thread_continuity] active participants: 456"])
+    data = json.loads(msg.data)
+    data["conversation_window"] = [{"role":"user","text":"Hello!","author_id":"456"}]
+    msg.data = json.dumps(data).encode()
+    await remote._handle_context_event(msg)
+    assert msg.acked and remote._backend.calls == [1]
