@@ -4,8 +4,47 @@ import json
 import pytest
 
 from deepthought.services.discourse_context import transcript, scoped_window
-from test_context_efficiency import service, request, Message
 from test_adaptive_inference import Msg, responder, llm
+from deepthought.services.context_assembler_service import ContextAssemblerService
+from deepthought.eda.events import EventSubjects
+
+
+class Message:
+    def __init__(self, data):
+        self.data = json.dumps(data).encode()
+        self.acked = self.nacked = False
+
+    async def ack(self):
+        self.acked = True
+
+    async def nak(self):
+        self.nacked = True
+
+
+class DB:
+    async def get_discord_preference(self, scope):
+        return 'concise'
+
+
+class Publisher:
+    def __init__(self):
+        self.calls = []
+
+    async def publish(self, subject, envelope, **kwargs):
+        self.calls.append((subject, envelope['payload']))
+
+
+def service():
+    from types import SimpleNamespace
+    svc = ContextAssemblerService(SimpleNamespace(is_connected=True), object(), db_manager=DB(), wait_window_seconds=0.025)
+    svc._publisher = Publisher()
+    return svc
+
+
+def request(text, **changes):
+    payload = dict(input_id='input', user_input=text, author_id='123', channel_id='456', message_id='789', discord_origin=True)
+    payload.update(changes)
+    return Message(payload)
 
 
 def turn(role, text, author, ident, channel="456"):
