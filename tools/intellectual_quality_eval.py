@@ -70,7 +70,7 @@ def main():
             result["error"]=type(exc).__name__
         result["elapsed_seconds"]=round(time.monotonic()-started,3)
         results.append(result)
-    args.output.write_text(json.dumps({"live_model_evaluated":True,"human_scoring_complete":False,
+    args.output.write_text(json.dumps({"live_model_evaluated":any(bool(r.get("answers")) for r in results),"human_scoring_complete":False,
         "candidate_count":args.candidates,"scoring":"0=fail, 1=partial, 2=pass; score each criterion for one selected answer; record which answer was scored",
         "results":results},indent=2))
     print(f"Collected {len(results)} cases; human scoring pending: {args.output}")

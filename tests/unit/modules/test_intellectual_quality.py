@@ -51,3 +51,15 @@ async def test_real_responder_marks_unknown_references_without_claiming_truth():
     metadata=remote._publisher.events[0]["candidates"][0]["source_metadata"]
     assert metadata["grounding"]["supported_by_evidence"] is False
     assert metadata["evidence"]["unknown_evidence_ids"]==["memory:fake"]
+
+
+@pytest.mark.asyncio
+async def test_ambient_contribution_retains_missing_evidence_penalty():
+    remote=responder([[{"text":"An unsolicited contribution."}]])
+    msg=Msg(text="What do people think?",social={"conversation_intent":{
+        "mode":"question","participation_reason":"opt_in_open_question"}})
+    await remote._handle_context_event(msg)
+    assert msg.acked
+    metadata=remote._publisher.events[0]["candidates"][0]["source_metadata"]
+    assert metadata["grounding"]["unsupported_evidence_penalty"] > 0
+    assert metadata["evidence"]["cite_or_ask_required"] is True

@@ -595,7 +595,9 @@ class RemoteLLM:
             confidence_obj = multimodal_interpretations.get("confidence")
             if isinstance(confidence_obj, dict):
                 should_clarify = should_clarify or bool(confidence_obj.get("low_confidence"))
-            cite_or_ask_required = should_clarify
+            # Keep unsolicited participation conservative: unlike ordinary
+            # addressed conversation, it must have a known reference.
+            cite_or_ask_required = should_clarify or conversation_intent.get("participation_reason") == "opt_in_open_question"
 
             logger.info("RemoteLLM generating for %s", input_id)
             preference_status = social_signals.get("preference_command_status")
