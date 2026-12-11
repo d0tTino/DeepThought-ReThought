@@ -1072,6 +1072,16 @@ class ContextAssemblerService:
 
     async def start(self, durable_name: str = "context_assembler") -> bool:
         self._stopping = False
+
+        async def memory_response(msg: Msg) -> None:
+            await self._handle_provider_response(msg, "memory")
+
+        async def social_response(msg: Msg) -> None:
+            await self._handle_provider_response(msg, "social")
+
+        async def perception_response(msg: Msg) -> None:
+            await self._handle_provider_response(msg, "perception")
+
         try:
             if not await self._subscriber.subscribe(
                 subject=EventSubjects.INPUT_RECEIVED,
@@ -1083,7 +1093,7 @@ class ContextAssemblerService:
                 return False
             if not await self._subscriber.subscribe(
                 subject=EventSubjects.MEMORY_RETRIEVED,
-                handler=lambda msg: self._handle_provider_response(msg, "memory"),
+                handler=memory_response,
                 use_jetstream=True,
                 durable=f"{durable_name}_memory",
             ):
@@ -1091,7 +1101,7 @@ class ContextAssemblerService:
                 return False
             if not await self._subscriber.subscribe(
                 subject=EventSubjects.SOCIAL_SIGNALS_RETRIEVED,
-                handler=lambda msg: self._handle_provider_response(msg, "social"),
+                handler=social_response,
                 use_jetstream=True,
                 durable=f"{durable_name}_social",
             ):
@@ -1099,7 +1109,7 @@ class ContextAssemblerService:
                 return False
             if not await self._subscriber.subscribe(
                 subject=EventSubjects.PERCEPTION_INTERPRET_RETRIEVED,
-                handler=lambda msg: self._handle_provider_response(msg, "perception"),
+                handler=perception_response,
                 use_jetstream=True,
                 durable=f"{durable_name}_perception",
             ):

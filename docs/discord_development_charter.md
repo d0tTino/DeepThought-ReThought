@@ -662,3 +662,21 @@ real JetStream and a local HTTP responder. Discord and memory remain
 simulated, and the test uses the isolated package-import harness; this is
 not full production startup. Existing stream migrations require operator
 review; new unregistered namespaces must be assigned explicitly.
+
+
+## Checkpoint 37: lightweight remote runtime dependency boundary
+
+Real broker testing revealed the assembler's lambda callbacks were rejected
+by nats-py; register actual coroutine functions instead. A separate
+requirements-runtime.txt and explicit DEEPTHOUGHT_RUNTIME_ONLY=1 mode
+support source-checkout imports of gateway, assembler, remote responder,
+selector and DBManager without training/vector packages. Full requirements
+and default root/module startup remain unchanged. Memory backend classes
+load lazily, with actual backend imports deferred until construction.
+Hosted smoke uses a fresh virtualenv, actual package initializers and
+SQLite DBManager write/recall/consolidation/reset/replay checks, asserting
+absence of heavyweight ML packages. This is a component dependency
+boundary, not yet a minimal full cognitive-core deployment or separate
+published package. Source checkout: python -m pip install -r
+requirements-runtime.txt; set PYTHONPATH=src and
+DEEPTHOUGHT_RUNTIME_ONLY=1 before importing runtime components.

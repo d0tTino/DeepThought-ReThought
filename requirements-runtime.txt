@@ -1,0 +1,8 @@
+# Lightweight source-checkout remote conversational components, Python 3.11.
+# Full package requirements.txt remains unchanged; not a full cognitive core.
+nats-py==2.6.0
+aiohttp==3.11.18
+pydantic==2.10.6
+pydantic-settings==2.8.1
+aiosqlite==0.20.0
+discord.py==2.5.2
