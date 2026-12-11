@@ -47,7 +47,9 @@ def main():
     results = []
     for case in cases:
         prompt = prompt_builder(user_input=case["text"], facts=case["facts"],
-            evidence=case.get("evidence",[]), social_signals=case.get("social_signals",{}))
+            evidence=case.get("evidence",[]), social_signals=case.get("social_signals",{}),
+            conversation_window=case.get("conversation_window"), author_id=case.get("author_id"),
+            channel_id=case.get("channel_id"))
         request = urllib.request.Request(args.endpoint, data=json.dumps({"text":prompt,"n":args.candidates}).encode(),
                                          headers={"Content-Type":"application/json"},method="POST")
         started = time.monotonic()
