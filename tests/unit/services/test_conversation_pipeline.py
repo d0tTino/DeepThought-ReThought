@@ -342,3 +342,21 @@ async def test_real_jetstream_http_smoke(monkeypatch,tmp_path):
         await nc.close()
         if not gateway_nc.is_closed:
             await gateway_nc.close()
+
+
+@pytest.mark.asyncio
+async def test_subscription_failures_are_reported(monkeypatch,tmp_path):
+    p=Pipeline(monkeypatch,tmp_path)
+    class Reject:
+        def __init__(self):
+            self.cleaned=False
+        async def subscribe(self,**kwargs):
+            return False
+        async def unsubscribe_all(self):
+            self.cleaned=True
+    for component in (p.assembler,p.selector,p.remote):
+        component._subscriber=Reject()
+    assert not await p.assembler.start()
+    assert p.assembler._subscriber.cleaned
+    assert not await p.selector.start()
+    assert not await p.remote.start_listening()
