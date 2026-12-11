@@ -634,3 +634,15 @@ fanout/publication failure, duplicate events, delayed publication and
 shutdown. These are in-process safeguards, not durable exactly-once
 publication. Provider responses arriving during initial publication may
 be dropped; late update reliability and crash replay remain separate.
+
+## Checkpoint 35: cross-service conversation harness
+
+A deterministic serialized-envelope test bus connects the actual Discord
+gateway, context assembler, HTTP responder handler and selector. A simulated
+memory provider, scripted model and fake Discord client stand in for external
+services. Four cases cover two-turn continuity and trace correlation, initial
+context publication failure followed by redelivery and duplicate suppression,
+explicit silence and unsupported ambient contribution, and interleaved private
+channels. This is not full cognitive-core, real NATS, Discord network, model
+quality, startup or production-load validation. The harness is included in
+the hosted isolated test runner.

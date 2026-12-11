@@ -25,6 +25,7 @@ raise SystemExit(pytest.main([
     str(ROOT / "tests/unit/services/test_discord_gateway_service.py"),
     str(ROOT / "tests/unit/services/test_selector_service.py"),
     str(ROOT / "tests/unit/services/test_context_efficiency.py"),
+    str(ROOT / "tests/unit/services/test_conversation_pipeline.py"),
     str(ROOT / "tests/unit/modules/test_adaptive_inference.py"),
     str(ROOT / "tests/unit/modules/test_intellectual_quality.py"),
     str(ROOT / "tests/unit/modules/test_answer_review.py"),
