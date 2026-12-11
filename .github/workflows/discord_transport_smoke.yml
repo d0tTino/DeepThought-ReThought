@@ -49,6 +49,23 @@ jobs:
           python setup_jetstream.py
       - name: Exercise transport and regression contracts
         run: python tools/run_discord_gateway_tests.py
+      - name: Start isolated Lite broker and run real runtime profile
+        run: |
+          docker rm -f dtr-smoke
+          docker run -d --name dtr-smoke -p 127.0.0.1:4222:4222 nats:2.10.24 -js
+          python - <<'PY'
+          import socket, time
+          for _ in range(50):
+              try:
+                  with socket.create_connection(('127.0.0.1',4222),timeout=1):
+                      break
+              except OSError:
+                  time.sleep(0.2)
+          else:
+              raise SystemExit('NATS did not start')
+          PY
+          python setup_jetstream.py
+          DEEPTHOUGHT_RUNTIME_ONLY=1 /tmp/dtr-runtime/bin/python tools/lite_runtime_smoke.py
       - name: Broker logs
         if: failure()
         run: docker logs dtr-smoke

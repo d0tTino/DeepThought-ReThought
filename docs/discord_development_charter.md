@@ -680,3 +680,16 @@ boundary, not yet a minimal full cognitive-core deployment or separate
 published package. Source checkout: python -m pip install -r
 requirements-runtime.txt; set PYTHONPATH=src and
 DEEPTHOUGHT_RUNTIME_ONLY=1 before importing runtime components.
+
+## Checkpoint 38: DeepThought Lite deployment profile
+
+The Lite launcher starts the existing assembler, remote responder, selector
+and Discord gateway with a SQLite-only scoped memory/ratings provider. No
+full cognitive core or training dependencies are required. Memory recall and
+reset reuse the existing SQL, lifecycle and relevance functions. Separate
+SQLite connections isolate assembler preference writes from memory writes.
+Requires a dedicated initialized broker, remote HTTP endpoint and bot token;
+attachment interpretation and legacy global learning are not supported.
+CI exercises normal package imports, actual service constructors and startup,
+real JetStream/HTTP, scoped recall, channel isolation, style and reset using
+synthetic Discord/model interfaces. See docs/discord_lite.md.
