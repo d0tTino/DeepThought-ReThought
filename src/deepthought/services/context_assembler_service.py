@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections import deque
+from collections import deque, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -193,6 +193,9 @@ class ContextAssemblerService:
         self._pending: dict[str, _PendingAssembly] = {}
         self._recently_published: dict[str, _PublishedAssembly] = {}
         self._lock = asyncio.Lock()
+        self._assembly_tasks: set[asyncio.Task] = set()
+        self._completed_inputs: OrderedDict[str, None] = OrderedDict()
+        self._stopping = False
 
     async def _load_adaptation_state(self, request: dict[str, Any]) -> dict[str, Any]:
         # Legacy adaptation is global by user; do not import it into Discord.
@@ -465,6 +468,9 @@ class ContextAssemblerService:
                 raise result
 
     async def _handle_input_received(self, msg: Msg) -> None:
+        pending = None
+        input_id = None
+        accepted = False
         try:
             data = json.loads(msg.data.decode())
             if not isinstance(data, dict):
@@ -505,7 +511,15 @@ class ContextAssemblerService:
                 started_at=loop_time,
             )
             async with self._lock:
+                self._purge_expired_published(loop_time)
+                if input_id in self._completed_inputs:
+                    await msg.ack()
+                    return
+                if self._stopping or input_id in self._pending or len(self._pending) >= 1024:
+                    await msg.nak()
+                    return
                 self._pending[input_id] = pending
+                accepted = True
 
             causation_id = (
                 envelope_meta.get("event_id")
@@ -518,12 +532,45 @@ class ContextAssemblerService:
                 causation_id=causation_id,
                 providers=requested,
             )
-            asyncio.create_task(self._await_and_publish(input_id))
-            await msg.ack()
-        except Exception:
-            logger.exception("Failed to process input event in ContextAssemblerService")
+            task = asyncio.create_task(self._complete_assembly(input_id, pending, msg))
+            self._assembly_tasks.add(task)
+            task.add_done_callback(self._assembly_tasks.discard)
+        except (Exception, asyncio.CancelledError) as exc:
+            if accepted:
+                async with self._lock:
+                    if self._pending.get(input_id) is pending:
+                        self._pending.pop(input_id, None)
+            logger.warning("Input context setup failed: %s", type(exc).__name__)
             if hasattr(msg, "nak") and callable(msg.nak):
                 await msg.nak()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+
+    async def _complete_assembly(self, input_id: str, pending: _PendingAssembly, msg: Msg) -> None:
+        success = False
+        try:
+            await self._await_and_publish(input_id)
+            success = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Context publication failed: %s", type(exc).__name__)
+        finally:
+            async with self._lock:
+                if self._pending.get(input_id) is pending:
+                    self._pending.pop(input_id, None)
+                if success:
+                    self._completed_inputs[input_id] = None
+                    self._completed_inputs.move_to_end(input_id)
+                    while len(self._completed_inputs) > 4096:
+                        self._completed_inputs.popitem(last=False)
+            try:
+                if success:
+                    await msg.ack()
+                else:
+                    await msg.nak()
+            except Exception as exc:
+                logger.warning("Context input settlement failed: %s", type(exc).__name__)
 
     async def _emit_context_update(
         self, input_id: str, entry: _PublishedAssembly, provider_name: str
@@ -980,9 +1027,13 @@ class ContextAssemblerService:
                     for p in pending.required_providers
                     if p not in pending.provider_payloads
                 )
-                sleep_for = max(0.001, min(0.01, next_deadline - now))
+                sleep_for = max(0.001, next_deadline - now)
+                pending.event.clear()
 
-            await asyncio.sleep(sleep_for)
+            try:
+                await asyncio.wait_for(pending.event.wait(), timeout=sleep_for)
+            except TimeoutError:
+                pass
 
         async with self._lock:
             pending = self._pending.get(input_id)
@@ -997,13 +1048,7 @@ class ContextAssemblerService:
             missing = set(
                 payload_dict.get("confidence", {}).get("missing_providers", [])
             )
-            self._recently_published[input_id] = _PublishedAssembly(
-                payload=payload_dict,
-                trace_id=pending.trace_id,
-                expires_at=loop.time() + self._late_arrival_window_seconds,
-                missing_at_publish=missing,
-            )
-            del self._pending[input_id]
+            # Keep the pending route reserved until initial context publication succeeds.
 
         envelope = EventEnvelope.build(
             subject=EventSubjects.CONTEXT_ASSEMBLED,
@@ -1013,10 +1058,20 @@ class ContextAssemblerService:
             causation_id=input_id,
         )
         await self._publisher.publish(
-            EventSubjects.CONTEXT_ASSEMBLED, envelope.__dict__, use_jetstream=True
+            EventSubjects.CONTEXT_ASSEMBLED, envelope.__dict__, use_jetstream=True, timeout=10.0
         )
+        async with self._lock:
+            self._purge_expired_published(loop.time())
+            self._recently_published[input_id] = _PublishedAssembly(
+                payload=payload_dict, trace_id=pending.trace_id,
+                expires_at=loop.time() + self._late_arrival_window_seconds,
+                missing_at_publish=missing,
+            )
+            while len(self._recently_published) > 1024:
+                self._recently_published.pop(next(iter(self._recently_published)))
 
     async def start(self, durable_name: str = "context_assembler") -> bool:
+        self._stopping = False
         try:
             await self._subscriber.subscribe(
                 subject=EventSubjects.INPUT_RECEIVED,
@@ -1048,4 +1103,10 @@ class ContextAssemblerService:
             return False
 
     async def stop(self) -> None:
+        self._stopping = True
         await self._subscriber.unsubscribe_all()
+        tasks = list(self._assembly_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

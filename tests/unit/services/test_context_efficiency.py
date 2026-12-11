@@ -58,13 +58,14 @@ async def test_discord_text_requests_only_memory_and_no_visual_clarification():
     svc = service()
     msg = request("Can you explain this?")
     await svc._handle_input_received(msg)
-    assert msg.acked
+    assert not msg.acked
     assert [subject for subject, _ in svc._publisher.calls] == [EventSubjects.MEMORY_RETRIEVAL_REQUESTED]
     unsolicited = Message({"input_id":"input","social_signals":{"persona_state":"untrusted"}})
     await svc._handle_provider_response(unsolicited,"social")
     assert unsolicited.acked
     await svc._handle_provider_response(Message({"input_id":"input","retrieved_knowledge":{"facts":["relevant"]}}),"memory")
     await asyncio.sleep(0.04)
+    assert msg.acked
     context = svc._publisher.calls[-1][1]
     assert svc._publisher.calls[-1][0] == EventSubjects.CONTEXT_ASSEMBLED
     assert context["confidence"]["required_providers"] == ["memory"]
@@ -82,11 +83,12 @@ async def test_attachment_and_risk_paths_retain_full_fanout():
                 request("This is an emergency")):
         svc = service()
         await svc._handle_input_received(msg)
-        assert msg.acked
+        assert not msg.acked
         assert {subject for subject, _ in svc._publisher.calls} == {
             EventSubjects.MEMORY_RETRIEVAL_REQUESTED, EventSubjects.SOCIAL_SIGNALS_REQUESTED,
             EventSubjects.PERCEPTION_INTERPRET_REQUESTED}
         await asyncio.sleep(0.07)
+        assert msg.acked
 
 
 @pytest.mark.asyncio
@@ -116,3 +118,79 @@ async def test_fanout_publications_are_concurrent():
     await svc._publish_fanout_requests({"input_id":"parallel","user_input":"test"},
                                       trace_id=None,causation_id=None)
     assert len(seen) == 3
+
+
+@pytest.mark.asyncio
+async def test_context_publish_failure_releases_input_for_redelivery():
+    svc = service()
+    original = svc._publisher.publish
+    async def fail(subject, envelope, **kwargs):
+        if subject == EventSubjects.CONTEXT_ASSEMBLED:
+            raise RuntimeError("broker unavailable")
+        await original(subject, envelope, **kwargs)
+    svc._publisher.publish = fail
+    msg = request()
+    await svc._handle_input_received(msg)
+    assert not msg.acked
+    await asyncio.sleep(0.06)
+    assert msg.nacked and not msg.acked
+    assert not svc._pending and not svc._recently_published
+    svc._publisher.publish = original
+    retry = request()
+    await svc._handle_input_received(retry)
+    await asyncio.sleep(0.06)
+    assert retry.acked and not retry.nacked
+    assert sum(subject == EventSubjects.CONTEXT_ASSEMBLED for subject, _ in svc._publisher.calls) == 1
+    duplicate = request()
+    await svc._handle_input_received(duplicate)
+    assert duplicate.acked
+    assert sum(subject == EventSubjects.MEMORY_RETRIEVAL_REQUESTED for subject, _ in svc._publisher.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_fanout_failure_cleans_pending_and_naks():
+    svc = service()
+    async def fail(*args, **kwargs):
+        raise RuntimeError("broker unavailable")
+    svc._publisher.publish = fail
+    msg = request()
+    await svc._handle_input_received(msg)
+    assert msg.nacked and not msg.acked
+    assert not svc._pending and not svc._assembly_tasks
+
+
+@pytest.mark.asyncio
+async def test_inflight_duplicate_cannot_replace_original_assembly():
+    svc = service()
+    original = request("original")
+    await svc._handle_input_received(original)
+    duplicate = request("different content")
+    await svc._handle_input_received(duplicate)
+    assert duplicate.nacked and not duplicate.acked
+    assert svc._pending["input"].request["user_input"] == "original"
+    await asyncio.sleep(0.06)
+    assert original.acked
+    assert svc._publisher.calls[-1][1]["user_input"] == "original"
+
+
+@pytest.mark.asyncio
+async def test_input_ack_waits_for_publication_and_shutdown_naks_pending():
+    svc = service()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = svc._publisher.publish
+    async def delayed(subject, envelope, **kwargs):
+        if subject == EventSubjects.CONTEXT_ASSEMBLED:
+            started.set()
+            await release.wait()
+        await original(subject, envelope, **kwargs)
+    svc._publisher.publish = delayed
+    msg = request()
+    await svc._handle_input_received(msg)
+    await asyncio.wait_for(started.wait(), timeout=0.2)
+    assert not msg.acked and not msg.nacked
+    assert "input" in svc._pending
+    assert "input" not in svc._recently_published
+    await svc.stop()
+    assert msg.nacked and not msg.acked
+    assert not svc._pending

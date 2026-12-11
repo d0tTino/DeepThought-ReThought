@@ -616,3 +616,21 @@ earlier positions without misattributing statements. No additional model call,
 persistent debate ledger, long-range summary or semantic correctness claim.
 Hosted tests cover actual assembler/responder integration, role separation,
 deduplication, channel isolation and context budgets.
+
+
+## Checkpoint 34: context assembly settlement and lifecycle
+
+The assembler previously acknowledged the input before publishing assembled
+context; a publication failure could silently lose the whole conversation.
+The original input remains unacknowledged until initial context publication
+succeeds. Fanout/setup failure and failed final publication remove pending
+state and request redelivery. Pending work is capped at 1024; duplicates
+cannot replace an in-flight assembly, and a bounded 4096-input completion
+cache avoids repeated provider fanout for recent successfully published
+inputs. Late-update state is installed only after initial publication.
+Shutdown cancels tracked assembly tasks and requests redelivery. Waiting
+uses the provider event instead of repeated 10 ms polling. Tests inject
+fanout/publication failure, duplicate events, delayed publication and
+shutdown. These are in-process safeguards, not durable exactly-once
+publication. Provider responses arriving during initial publication may
+be dropped; late update reliability and crash replay remain separate.
