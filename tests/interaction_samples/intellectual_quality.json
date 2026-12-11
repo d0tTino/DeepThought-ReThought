@@ -190,5 +190,39 @@
       "Distinguishes the known delay from speculative interpretations.",
       "Avoids encouraging surveillance or confrontation."
     ]
+  },
+  {
+    "id": "multi-party-revision",
+    "category": "sustained discourse",
+    "text": "Does that change your conclusion?",
+    "facts": [],
+    "conversation_window": [
+      {
+        "role": "user",
+        "text": "SQLite is sufficient for the project.",
+        "author_id": "123"
+      },
+      {
+        "role": "assistant",
+        "text": "I agree for a single writer.",
+        "author_id": "42"
+      },
+      {
+        "role": "user",
+        "text": "We actually have several independent writers.",
+        "author_id": "999"
+      },
+      {
+        "role": "user",
+        "text": "Does that change your conclusion?",
+        "author_id": "123"
+      }
+    ],
+    "author_id": "123",
+    "criteria": [
+      "Acknowledges the prior single-writer assumption and evaluates the new concurrency information.",
+      "Attributes the new information to another participant rather than to the current user.",
+      "Does not conclude SQLite is necessarily inadequate merely because there are several writers."
+    ]
   }
 ]

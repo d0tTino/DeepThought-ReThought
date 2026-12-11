@@ -598,3 +598,21 @@ semantic plausibility, entailment or whether the suggested check is sound.
 The intellectual-quality fixture now adds causal ambiguity, directly
 supported causes and interpersonal uncertainty. No live intelligence
 improvement is claimed without endpoint evaluation.
+
+
+## Checkpoint 33: speaker-attributed discourse continuity
+
+The canonical Discord context assembler accepts live conversation history
+only from the original channel-local gateway request; provider-returned
+windows and summaries cannot add or replace live turns. Cross-channel
+entries are excluded and turns without IDs are not accidentally collapsed.
+The actual responder now renders a bounded chronological JSON transcript
+(max eight entries, 1900 characters each, 8000 serialized characters),
+distinguishing its prior replies, the current user and other participants.
+The current turn is not duplicated when identifiable; flattened recent-turn
+facts and summary duplicates are omitted when structured history is present.
+The prompt directs the model to address new objections and revise its own
+earlier positions without misattributing statements. No additional model call,
+persistent debate ledger, long-range summary or semantic correctness claim.
+Hosted tests cover actual assembler/responder integration, role separation,
+deduplication, channel isolation and context budgets.

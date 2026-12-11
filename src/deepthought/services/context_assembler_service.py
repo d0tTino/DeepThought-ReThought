@@ -19,6 +19,7 @@ from ..eda.events import ContextAssembledPayload, EventSubjects
 from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
 from .conversation_intent import conversation_signals, is_discord_request
+from .discourse_context import scoped_window
 from .contribution_policy import explicit_silence_request
 from .discord_preferences import preference_write, STYLES
 from .memory_scope import channel_memory_key
@@ -779,7 +780,11 @@ class ContextAssemblerService:
             else None
         )
         conversation_window = []
-        for candidate in (request_window, memory_window):
+        discord_request = is_discord_request(request)
+        # A provider can return recalled facts, but cannot author the live
+        # Discord transcript or supply turns from a different channel.
+        windows = (scoped_window(request_window, request.get("channel_id")),) if discord_request else (request_window, memory_window)
+        for candidate in windows:
             if not isinstance(candidate, list):
                 continue
             for turn in candidate:
@@ -789,13 +794,15 @@ class ContextAssemblerService:
             deduped_window = []
             seen_turns: set[tuple[str, str]] = set()
             for turn in conversation_window:
+                # An absent ID and timestamp are not a shared identity.
                 key = (
                     str(turn.get("message_id") or ""),
                     str(turn.get("timestamp") or ""),
-                )
-                if key in seen_turns:
-                    continue
-                seen_turns.add(key)
+                ) if turn.get("message_id") or turn.get("timestamp") else None
+                if key is not None:
+                    if key in seen_turns:
+                        continue
+                    seen_turns.add(key)
                 deduped_window.append(turn)
             conversation_window = deduped_window[-8:]
 
@@ -803,7 +810,7 @@ class ContextAssemblerService:
         if not isinstance(recent_turn_summary, str) or not recent_turn_summary.strip():
             memory_summary = (
                 retrieved.get("recent_turn_summary")
-                if isinstance(retrieved, dict)
+                if isinstance(retrieved, dict) and not discord_request
                 else None
             )
             recent_turn_summary = (
