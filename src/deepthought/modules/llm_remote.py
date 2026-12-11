@@ -24,7 +24,7 @@ from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
 from ..pipeline.dspy_pipeline import build_qa_pipeline
 from ..services.inference_budget import choose as choose_inference_budget
-from ..services import answer_review
+from ..services import answer_review, hypothesis_review
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +322,7 @@ class RemoteLLM:
         self._num_candidates = max(1, int(os.getenv("LLM_NUM_CANDIDATES", "3")))
         self._adaptive_candidates = os.getenv("LLM_ADAPTIVE_CANDIDATES", "0") == "1"
         self._answer_review_enabled = os.getenv("LLM_ANSWER_REVIEW", "0") == "1"
+        self._hypothesis_review_enabled = os.getenv("LLM_HYPOTHESIS_REVIEW", "0") == "1"
         self._source_name = os.getenv("LLM_SOURCE_NAME", "remote_llm")
 
         use_dspy = os.getenv("USE_DSPY", "")
@@ -523,6 +524,7 @@ class RemoteLLM:
     async def _review_draft(
         self, candidates: list[ResponseCandidate], *, prompt: str,
         evidence: list[dict[str, object]], cite_or_ask_required: bool,
+        observations: list[str] | None = None,
     ) -> None:
         # Review only one viable draft, keeping the other original candidates.
         # Reviewer confidence is deliberately never used as a ranking boost.
@@ -533,13 +535,21 @@ class RemoteLLM:
         draft = max(viable, key=lambda c: c.confidence)
         metadata = draft.source_metadata
         metadata["answer_review"] = "unavailable"
+        mode = "hypothesis_comparison" if observations is not None else "draft_critique"
+        metadata["answer_review_mode"] = mode
         try:
+            review_request = (hypothesis_review.prompt(prompt, draft.text, observations)
+                              if observations is not None else answer_review.review_prompt(prompt, draft.text))
             raw = await asyncio.wait_for(
-                self._backend.generate_candidates(answer_review.review_prompt(prompt, draft.text), 1),
+                self._backend.generate_candidates(review_request, 1),
                 timeout=answer_review.TIMEOUT_SECONDS,
             )
-            review = answer_review.parse(raw[0].get("text"), draft.text) if (
-                isinstance(raw, list) and raw and isinstance(raw[0], dict)) else None
+            raw_text = raw[0].get("text") if isinstance(raw, list) and raw and isinstance(raw[0], dict) else None
+            if observations is not None:
+                result = hypothesis_review.parse(raw_text, observations)
+                review = answer_review.Review("retain" if result[0] == "retain" else "revise", result[1]) if result else None
+            else:
+                review = answer_review.parse(raw_text, draft.text)
         except Exception:
             # Critique failure is not generation failure; no raw content logged.
             return
@@ -569,7 +579,7 @@ class RemoteLLM:
         draft.source_metadata = self._merge_evidence_metadata(
             metadata, text=draft.text, evidence=evidence,
             cite_or_ask_required=cite_or_ask_required)
-        draft.source_metadata["answer_review"] = "revised_unverified"
+        draft.source_metadata["answer_review"] = "alternatives_unverified" if observations is not None else "revised_unverified"
 
     async def _generate(self, prompt: str) -> str:
         candidates = await self._generate_candidates(prompt)
@@ -725,12 +735,23 @@ class RemoteLLM:
                         cite_or_ask_required=cite_or_ask_required,
                     )
                     candidate.source_metadata["inference_budget"] = budget_reason
-                if answer_review.eligible(
-                    enabled=getattr(self, "_answer_review_enabled", False) and not self._use_dspy
-                            and self._backend_name == "remote_http",
+                review_context = dict(
                     text=user_input, intent=conversation_intent,
                     confidence=data.get("confidence") if isinstance(data.get("confidence"), dict) else {},
                     multimodal=multimodal_interpretations, prompt=prompt,
+                )
+                review_backend = not self._use_dspy and self._backend_name == "remote_http"
+                if hypothesis_review.eligible(
+                    enabled=getattr(self, "_hypothesis_review_enabled", False) and review_backend,
+                    **review_context,
+                ):
+                    # Prefer the comparison mode; never spend both review calls.
+                    await self._review_draft(candidates, prompt=prompt, evidence=evidence,
+                                             cite_or_ask_required=cite_or_ask_required,
+                                             observations=[user_input, *facts])
+                elif answer_review.eligible(
+                    enabled=getattr(self, "_answer_review_enabled", False) and review_backend,
+                    **review_context,
                 ):
                     await self._review_draft(candidates, prompt=prompt, evidence=evidence,
                                              cite_or_ask_required=cite_or_ask_required)

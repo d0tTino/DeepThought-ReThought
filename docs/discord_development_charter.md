@@ -580,3 +580,21 @@ review timeout; no claim of independent reasoning verification, stronger
 safety guarantees, or actual quality gain. This is opt-in pending live,
 blinded evaluation. Hosted tests exercise the actual responder with a
 fake backend, including transport failure, deadline and exclusion paths.
+
+
+## Checkpoint 32: competing-explanation review
+
+LLM_HYPOTHESIS_REVIEW=1 enables a separate opt-in review mode for explicit
+causal/alternative-explanation requests within the existing addressed,
+text-only, bounded HTTP review path. It takes precedence over draft critique
+so no request invokes both. The backend returns retain or exactly two
+distinct tentative explanations, optional literal quotes of supplied
+observations, and a proposed distinguishing check. Deterministic rendering
+labels hypotheses unverified and does not accept a model-selected winner.
+The common safety and citation gates apply; invalid output or timeout retains
+the original draft. Other candidates remain unchanged; no reviewer confidence
+boost. Literal provenance and distinct text are mechanically checked, not
+semantic plausibility, entailment or whether the suggested check is sound.
+The intellectual-quality fixture now adds causal ambiguity, directly
+supported causes and interpersonal uncertainty. No live intelligence
+improvement is claimed without endpoint evaluation.
