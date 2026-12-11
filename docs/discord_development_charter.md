@@ -560,3 +560,23 @@ and saves candidate answers, timings, failures and unscored rubric entries.
 Compare baseline and updated revisions using the same endpoint, settings
 and repeated trials; manually score blinded answers. CI tests the reference
 accounting and prompt/handler contracts, not actual model intelligence.
+
+
+## Checkpoint 31: bounded advisory answer review
+
+LLM_ANSWER_REVIEW=1 enables one additional remote HTTP backend request
+for explicitly analytical, addressed, canonical text-only turns (fast-chat
+or fact-check). No added review for ambient participation, listening,
+high-risk/multimodal paths, deterministic replies, DSPy or local generation.
+The reviewer sees the existing prompt and one highest-confidence viable
+draft, not new context or external data. Strict JSON requires either retain
+or revise with an exact draft excerpt and specific critique; malformed,
+timed-out, oversized or unsafe revisions retain the original. Replacements
+must not introduce unknown evidence references or lose existing valid ones.
+The other candidates survive, confidence is never increased by the
+reviewer's score, and raw critique text is not published. Metadata labels
+the attempt/retained/rejected/revised_unverified outcome. Eight-second
+review timeout; no claim of independent reasoning verification, stronger
+safety guarantees, or actual quality gain. This is opt-in pending live,
+blinded evaluation. Hosted tests exercise the actual responder with a
+fake backend, including transport failure, deadline and exclusion paths.

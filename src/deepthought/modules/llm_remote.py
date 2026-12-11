@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -23,6 +24,7 @@ from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
 from ..pipeline.dspy_pipeline import build_qa_pipeline
 from ..services.inference_budget import choose as choose_inference_budget
+from ..services import answer_review
 
 logger = logging.getLogger(__name__)
 
@@ -319,6 +321,7 @@ class RemoteLLM:
         settings = get_settings()
         self._num_candidates = max(1, int(os.getenv("LLM_NUM_CANDIDATES", "3")))
         self._adaptive_candidates = os.getenv("LLM_ADAPTIVE_CANDIDATES", "0") == "1"
+        self._answer_review_enabled = os.getenv("LLM_ANSWER_REVIEW", "0") == "1"
         self._source_name = os.getenv("LLM_SOURCE_NAME", "remote_llm")
 
         use_dspy = os.getenv("USE_DSPY", "")
@@ -517,6 +520,57 @@ class RemoteLLM:
             candidate.source_metadata["calibration_metadata"]["candidate_count"] = count
         return candidates
 
+    async def _review_draft(
+        self, candidates: list[ResponseCandidate], *, prompt: str,
+        evidence: list[dict[str, object]], cite_or_ask_required: bool,
+    ) -> None:
+        # Review only one viable draft, keeping the other original candidates.
+        # Reviewer confidence is deliberately never used as a ranking boost.
+        viable = [c for c in candidates if c.safety_passed is True
+                  and 0 < len(c.text) <= answer_review.MAX_DRAFT]
+        if not viable:
+            return
+        draft = max(viable, key=lambda c: c.confidence)
+        metadata = draft.source_metadata
+        metadata["answer_review"] = "unavailable"
+        try:
+            raw = await asyncio.wait_for(
+                self._backend.generate_candidates(answer_review.review_prompt(prompt, draft.text), 1),
+                timeout=answer_review.TIMEOUT_SECONDS,
+            )
+            review = answer_review.parse(raw[0].get("text"), draft.text) if (
+                isinstance(raw, list) and raw and isinstance(raw[0], dict)) else None
+        except Exception:
+            # Critique failure is not generation failure; no raw content logged.
+            return
+        if review is None:
+            metadata["answer_review"] = "invalid"
+            return
+        if review.verdict == "retain":
+            metadata["answer_review"] = "retained"
+            return
+        safe, safety_metadata = self._evaluate_safety(review.answer)
+        revised_grounding, revised_evidence = assess_references(
+            review.answer, evidence, required=cite_or_ask_required)
+        original_evidence = metadata.get("evidence", {})
+        # A replacement may not invent references or drop previously valid
+        # citations. The review still cannot prove that either answer is true.
+        if (not safe or revised_evidence["unknown_evidence_ids"]
+                or not set(original_evidence.get("cited_evidence_ids", []))
+                        <= set(revised_evidence["cited_evidence_ids"])
+                or revised_grounding["unsupported_evidence_penalty"] >
+                   metadata.get("grounding", {}).get("unsupported_evidence_penalty", 0.0)):
+            metadata["answer_review"] = "rejected"
+            return
+        # No reviewer-provided score or rationale is passed to the selector.
+        draft.text = review.answer
+        draft.safety_passed = safe
+        draft.safety_metadata = safety_metadata
+        draft.source_metadata = self._merge_evidence_metadata(
+            metadata, text=draft.text, evidence=evidence,
+            cite_or_ask_required=cite_or_ask_required)
+        draft.source_metadata["answer_review"] = "revised_unverified"
+
     async def _generate(self, prompt: str) -> str:
         candidates = await self._generate_candidates(prompt)
         return candidates[0].text
@@ -671,6 +725,15 @@ class RemoteLLM:
                         cite_or_ask_required=cite_or_ask_required,
                     )
                     candidate.source_metadata["inference_budget"] = budget_reason
+                if answer_review.eligible(
+                    enabled=getattr(self, "_answer_review_enabled", False) and not self._use_dspy
+                            and self._backend_name == "remote_http",
+                    text=user_input, intent=conversation_intent,
+                    confidence=data.get("confidence") if isinstance(data.get("confidence"), dict) else {},
+                    multimodal=multimodal_interpretations, prompt=prompt,
+                ):
+                    await self._review_draft(candidates, prompt=prompt, evidence=evidence,
+                                             cite_or_ask_required=cite_or_ask_required)
             payload = ResponseCandidatesPayload(
                 candidates=candidates,
                 input_id=input_id,
