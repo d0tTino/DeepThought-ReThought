@@ -811,12 +811,13 @@ class RemoteLLM:
             logger.error("Subscriber not initialized for RemoteLLM.")
             return False
         try:
-            await self._subscriber.subscribe(
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.CONTEXT_ASSEMBLED,
                 handler=self._handle_context_event,
                 use_jetstream=True,
                 durable=durable_name,
-            )
+            ):
+                return False
             logger.info("RemoteLLM subscribed to %s", EventSubjects.CONTEXT_ASSEMBLED)
             return True
         except nats.errors.Error as e:

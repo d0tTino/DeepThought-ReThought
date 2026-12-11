@@ -1,0 +1,52 @@
+name: Discord transport smoke
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  jetstream-http:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      NATS_URL: nats://127.0.0.1:4222
+      DTR_REAL_BROKER_SMOKE: '1'
+      PYTHONPATH: '.:src'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Start disposable JetStream broker
+        run: |
+          docker run -d --name dtr-smoke -p 127.0.0.1:4222:4222 nats:2.10.24 -js
+          python - <<'PY'
+          import socket, time
+          for _ in range(50):
+              try:
+                  with socket.create_connection(('127.0.0.1',4222),timeout=1):
+                      break
+              except OSError:
+                  time.sleep(0.2)
+          else:
+              raise SystemExit('NATS did not start')
+          PY
+      - name: Install minimal transport dependencies
+        run: python -m pip install pytest==7.4.2 pytest-asyncio==0.23.8 nats-py==2.6.0 aiohttp==3.11.18 pydantic==2.10.6 pydantic-settings==2.8.1
+      - name: Bootstrap and verify repeatability
+        run: |
+          python setup_jetstream.py
+          python setup_jetstream.py
+      - name: Exercise transport and regression contracts
+        run: python tools/run_discord_gateway_tests.py
+      - name: Broker logs
+        if: failure()
+        run: docker logs dtr-smoke
+      - name: Remove disposable broker
+        if: always()
+        run: docker rm -f dtr-smoke

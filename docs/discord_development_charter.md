@@ -646,3 +646,19 @@ explicit silence and unsupported ambient contribution, and interleaved private
 channels. This is not full cognitive-core, real NATS, Discord network, model
 quality, startup or production-load validation. The harness is included in
 the hosted isolated test runner.
+
+
+## Checkpoint 36: real transport deployment smoke
+
+JetStream bootstrap now assigns disjoint subject namespaces to the general
+and perception streams; the previous dtr.> subscription overlapped the
+dedicated perception stream. The perception age configuration uses seconds
+as expected by nats-py. Assembler, responder and selector startup must
+report failed subscription setup rather than unconditional success.
+A hosted smoke workflow provisions disposable NATS, runs the repository's
+bootstrap twice, checks registry coverage, then starts the actual gateway,
+assembler, responder and selector subscriptions and sends a message via
+real JetStream and a local HTTP responder. Discord and memory remain
+simulated, and the test uses the isolated package-import harness; this is
+not full production startup. Existing stream migrations require operator
+review; new unregistered namespaces must be assigned explicitly.

@@ -255,3 +255,90 @@ async def test_concurrent_channels_preserve_scope_and_destination(monkeypatch,tm
         assert other.messages[0][0]==by_id[second]["final_response"]
     finally:
         await p.finish()
+
+
+@pytest.mark.asyncio
+async def test_real_jetstream_http_smoke(monkeypatch,tmp_path):
+    """Opt-in hosted test: actual broker, subscriptions, publishers and HTTP transport."""
+    import os
+    if os.environ.get("DTR_REAL_BROKER_SMOKE") != "1":
+        pytest.skip("Requires a disposable JetStream broker")
+    import nats
+    import aiohttp
+    from aiohttp import web
+    from deepthought.eda.publisher import Publisher
+    from deepthought.eda.subscriber import Subscriber
+    from deepthought.eda.contracts.subject_registry import SUBJECT_REGISTRY
+    import setup_jetstream
+
+    url=os.environ.get("NATS_URL","nats://localhost:4222")
+    nc=await nats.connect(url)
+    gateway_nc=await nats.connect(url)
+    js=nc.jetstream()
+    p=Pipeline(monkeypatch,tmp_path)
+    calls=[]
+    async def generate(request):
+        body=await request.json()
+        calls.append(body)
+        return web.json_response({"candidates":[{"text":"Real transport answer.","score":0.99,"avg_logprob":3.0}]})
+    app=web.Application()
+    app.router.add_post("/generate",generate)
+    runner=web.AppRunner(app)
+    await runner.setup()
+    site=web.TCPSite(runner,"127.0.0.1",0)
+    await site.start()
+    port=site._server.sockets[0].getsockname()[1]
+    session=aiohttp.ClientSession()
+    p.remote._session=session
+    p.remote._backend=llm.HTTPResponderBackend(f"http://127.0.0.1:{port}/generate",session)
+    p.remote._backend_name="remote_http"
+    memory=Subscriber(nc,js)
+    publisher=Publisher(nc,js)
+    p.bus=publisher
+    try:
+        # Confirm the actual bootstrap covers all registered subjects, without overlap.
+        general=await js.stream_info("deepthought_events")
+        perception=await js.stream_info("PERCEPTION")
+        assert general.config.subjects==setup_jetstream.GENERAL_SUBJECTS
+        assert perception.config.subjects==["dtr.perception.>"]
+        for subject in SUBJECT_REGISTRY:
+            def matches(pattern):
+                return subject.startswith(pattern[:-1]) if pattern.endswith(">") else subject==pattern
+            assert sum(matches(pattern) for pattern in general.config.subjects+perception.config.subjects)==1, subject
+        for component in (p.assembler,p.selector,p.remote):
+            component._publisher=publisher
+            component._subscriber=Subscriber(nc,js)
+        p.gateway._nc=gateway_nc
+        p.gateway._js=gateway_nc.jetstream()
+        p.gateway._publisher=Publisher(gateway_nc,p.gateway._js)
+        p.gateway._subscriber=Subscriber(gateway_nc,p.gateway._js)
+        assert await memory.subscribe(subject=E.MEMORY_RETRIEVAL_REQUESTED,
+            handler=p.memory,use_jetstream=True,durable="smoke_memory")
+        assert await p.assembler.start()
+        assert await p.remote.start_listening(durable_name="llm_remote_service")
+        assert await p.selector.start()
+        assert await p.gateway.start()
+        await nc.flush()
+        await gateway_nc.flush()
+        ident=await p.input("Hello",101)
+        assert ident
+        async def wait_for_delivery():
+            while not p.discord.channel.messages:
+                await asyncio.sleep(0.02)
+        await asyncio.wait_for(wait_for_delivery(),timeout=10)
+        assert p.discord.channel.messages[0][0]=="Real transport answer."
+        assert len(calls)==1 and calls[0]["n"]==1
+        assert ident not in p.gateway._pending_routes
+        await asyncio.sleep(0.2)
+        assert len(p.discord.channel.messages)==1
+    finally:
+        await p.gateway.stop()
+        await p.assembler.stop()
+        await p.selector.stop()
+        await p.remote.stop_listening()
+        await memory.unsubscribe_all()
+        await session.close()
+        await runner.cleanup()
+        await nc.close()
+        if not gateway_nc.is_closed:
+            await gateway_nc.close()

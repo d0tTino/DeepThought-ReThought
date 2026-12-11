@@ -1073,30 +1073,38 @@ class ContextAssemblerService:
     async def start(self, durable_name: str = "context_assembler") -> bool:
         self._stopping = False
         try:
-            await self._subscriber.subscribe(
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.INPUT_RECEIVED,
                 handler=self._handle_input_received,
                 use_jetstream=True,
                 durable=f"{durable_name}_input",
-            )
-            await self._subscriber.subscribe(
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.MEMORY_RETRIEVED,
                 handler=lambda msg: self._handle_provider_response(msg, "memory"),
                 use_jetstream=True,
                 durable=f"{durable_name}_memory",
-            )
-            await self._subscriber.subscribe(
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.SOCIAL_SIGNALS_RETRIEVED,
                 handler=lambda msg: self._handle_provider_response(msg, "social"),
                 use_jetstream=True,
                 durable=f"{durable_name}_social",
-            )
-            await self._subscriber.subscribe(
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.PERCEPTION_INTERPRET_RETRIEVED,
                 handler=lambda msg: self._handle_provider_response(msg, "perception"),
                 use_jetstream=True,
                 durable=f"{durable_name}_perception",
-            )
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
             return True
         except nats.errors.Error:
             logger.exception("Failed to start ContextAssemblerService")

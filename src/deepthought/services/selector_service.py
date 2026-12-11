@@ -600,12 +600,13 @@ class SelectorService:
 
     async def start(self, durable_name: str = "selector_service") -> bool:
         try:
-            await self._subscriber.subscribe(
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.RESPONSE_CANDIDATES,
                 handler=self._handle_candidates_event,
                 use_jetstream=True,
                 durable=durable_name,
-            )
+            ):
+                return False
             return True
         except nats.errors.Error:
             logger.error("SelectorService failed to subscribe", exc_info=True)
