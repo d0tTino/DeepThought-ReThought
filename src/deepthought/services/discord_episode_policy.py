@@ -37,7 +37,7 @@ def command(text: str) -> str | None:
     stripped = re.sub(r"^(?:<@!?\d+>\s*)+", "", text.strip())
     if not re.match(r"memory\s*:", stripped, re.I):
         return None
-    match = re.fullmatch(r"memory\s*:\s*(status|recent|durable)", stripped, re.I)
+    match = re.fullmatch(r"memory\s*:\s*(status|recent|durable|reset|confirm-reset [1-9][0-9]{0,19})", stripped, re.I)
     return match[1].lower() if match else "help"
 
 

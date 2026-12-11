@@ -13,6 +13,7 @@ import aiosqlite
 from ..config import get_settings
 from ..fact_schema import make_canonical_fact
 from .discord_episode_policy import PRUNE_SQL, retention_limit
+from . import discord_memory_reset as memory_reset
 from ..memory import durable_reports
 from .discord_preferences import PREFERENCE_SCHEMA, PREFERENCE_UPSERT, RATING_SCHEMA, RATING_INSERT, STYLES
 from ..memory.graph.pipeline import triples_to_graph_objects
@@ -82,6 +83,7 @@ class DBManager:
         ON discord_memory_episodes(scope, observed_at DESC, input_id DESC)
         """,
         durable_reports.SCHEMA,
+        memory_reset.SCHEMA,
         """
         CREATE TABLE IF NOT EXISTS interactions (
             user_id TEXT,
@@ -900,6 +902,7 @@ class DBManager:
 
     async def store_discord_episode(
         self, *, scope: str, input_id: str, text: str, observed_at: str, salience: float,
+        source_message_id: str | None = None,
     ) -> None:
         """Persist a message exactly once within its authorized recall scope."""
         if not scope or not input_id or not text.strip():
@@ -907,9 +910,9 @@ class DBManager:
         await self.connect()
         assert self._db
         cursor = await self._db.execute(
-            "INSERT OR IGNORE INTO discord_memory_episodes "
-            "(scope, input_id, text, observed_at, salience) VALUES (?, ?, ?, ?, ?)",
-            (scope, input_id, text[:MAX_MEMORY_LENGTH], observed_at, salience),
+            memory_reset.INSERT_EPISODE,
+            (scope, input_id, text[:MAX_MEMORY_LENGTH], observed_at, salience,
+             scope, memory_reset.version(source_message_id)),
         )
         if self._discord_consolidation and cursor.rowcount == 1:
             for sql, params in durable_reports.statements(scope, input_id, text, observed_at):

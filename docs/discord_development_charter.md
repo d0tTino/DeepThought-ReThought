@@ -483,3 +483,21 @@ deduplicating episode IDs and applying the same temporal precedence policy.
 Memory inspection adds memory: durable (up to five excerpts). The feature
 defaults off, is not a user forgetting or deletion mechanism, and does not
 consolidate projects, events or general conversational facts.
+
+
+## Checkpoint 27: deliberate scoped text-memory reset
+
+An operator can opt in to DISCORD_MEMORY_RESET_ENABLED=1 using the same
+configured shared database as memory inspection. In a verified DM,
+memory: reset creates a ten-minute request; memory: confirm-reset <message ID>
+atomically clears that scope's episode and durable-report rows and stores
+a content-free Discord message-ID cutoff. The core's insert checks the cutoff
+in the same SQLite write; delayed or unversioned older events cannot recreate
+those text rows. New messages after the cutoff can be recorded normally.
+The gateway clears the in-process channel conversation window and removes
+pending routes for the resetting user. Already-started delivery/processing,
+Discord history, other memory stores, event logs and backups are not cleared.
+The same upgraded writable SQLite DB must be used by gateway and core.
+No global forgetting, secure physical erasure, or cross-process cache
+invalidation is claimed. Tests cover exact scope, expiry, replay,
+supersession and opt-in configuration.

@@ -31,6 +31,7 @@ from . import commitment_investigation as investigation
 from . import commitment_followup as followup
 from . import commitment_conversation as commitment_conversation
 from .discord_episode_policy import EpisodeInspector, command as memory_command
+from .discord_memory_reset import MemoryReset
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,9 @@ class _ConversationStateStore:
         self._max_channels = max(1, max_channels)
         self._windows: OrderedDict[str, deque[_ConversationTurn]] = OrderedDict()
 
+    def clear(self, channel_id: str) -> None:
+        self._windows.pop(channel_id, None)
+
     def record_input(self, payload: InputReceivedPayload) -> list[dict[str, Any]]:
         turn = _ConversationTurn(
             role="user",
@@ -177,6 +181,8 @@ class DiscordGatewayService(BaseService):
             os.getenv("DISCORD_COMMITMENTS_DB", "data/discord_commitments.sqlite3")
         )
         self._episode_inspector = EpisodeInspector(os.getenv("DISCORD_MEMORY_INSPECTION_DB", ""))
+        self._memory_reset = MemoryReset(os.getenv("DISCORD_MEMORY_INSPECTION_DB", ""),
+                                        enabled=os.getenv("DISCORD_MEMORY_RESET_ENABLED", "0") == "1")
         self._semantic_planner_endpoint = os.getenv("DISCORD_PLANNER_ENDPOINT", "").strip()
         self._semantic_planner_slots = asyncio.Semaphore(2)
         self._research_enabled = os.getenv("DISCORD_RESEARCH_ENABLED", "") == "1"
@@ -585,11 +591,24 @@ class DiscordGatewayService(BaseService):
         if memory_action is not None:
             # Never forward inspection commands to memory/model providers.
             if decision.respond and decision.reason in ("addressed", "direct_message") and private_dm and not payload.attachments:
-                response = await asyncio.to_thread(
-                    self._episode_inspector.inspect, channel_id=payload.channel_id,
-                    author_id=payload.author_id, action=memory_action, private_dm=True,
-                    participation_reason=decision.reason,
-                )
+                if memory_action == "reset" or memory_action.startswith("confirm-reset "):
+                    result = await asyncio.to_thread(
+                        self._memory_reset.execute, channel_id=payload.channel_id, author_id=payload.author_id,
+                        message_id=payload.message_id, action=memory_action, private_dm=True,
+                        participation_reason=decision.reason,
+                    )
+                    response = result.text
+                    if result.cleared:
+                        self._conversation_state.clear(payload.channel_id)
+                        for input_id, route in list(self._pending_routes.items()):
+                            if route.channel_id == payload.channel_id and route.author_id == payload.author_id:
+                                self._pending_routes.pop(input_id, None)
+                else:
+                    response = await asyncio.to_thread(
+                        self._episode_inspector.inspect, channel_id=payload.channel_id,
+                        author_id=payload.author_id, action=memory_action, private_dm=True,
+                        participation_reason=decision.reason,
+                    )
                 await channel.send(response)
             return None
         if is_commitment_command(payload.user_input):

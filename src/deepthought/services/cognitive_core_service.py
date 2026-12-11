@@ -646,6 +646,7 @@ class CognitiveCoreService(BaseService):
                         await self._db.store_discord_episode(
                             scope=memory_key, input_id=input_id, text=user_input,
                             observed_at=turn_timestamp, salience=scored.salience,
+                            source_message_id=decoded_payload.get("message_id"),
                         )
                     rows = await self._db.recall_discord_episodes(memory_key)
                     durable_rows = await self._db.recall_discord_reports(memory_key) if hasattr(self._db, "recall_discord_reports") else []
