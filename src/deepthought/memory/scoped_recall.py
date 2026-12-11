@@ -102,6 +102,7 @@ def _slot_relevant(slot: tuple[str, str], query: Counter[str]) -> bool:
 def recall_episodes(
     rows: list[dict[str, Any]], *, scope: str, query: str, exclude_input_id: str,
     limit: int, extract: Callable[..., list[dict[str, Any]]],
+    durable_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
     """Return ranked episode snippets, attributed facts, and evidence records.
 
@@ -119,6 +120,20 @@ def recall_episodes(
     q = _tokens(query)
     if not q:
         return [], [], []
+    # Durable reports are a separate bounded source. Restrict them to explicit
+    # slot queries; do not inject old personal data into unrelated chat.
+    seen_ids = {row["input_id"] for row in candidates}
+    durable_ids = set()
+    for row in (durable_rows or [])[:128]:
+        if row.get("scope") != scope or row.get("input_id") == exclude_input_id or row.get("input_id") in seen_ids:
+            continue
+        text = row.get("text")
+        report = _explicit_report(text) if isinstance(text, str) else None
+        if report is None or _timestamp(row.get("observed_at")) is None or not _slot_relevant(report[0], q):
+            continue
+        candidates.append(row)
+        seen_ids.add(row["input_id"])
+        durable_ids.add(row["input_id"])
     historical = bool(_HISTORICAL_QUERY.search(query))
     reports = {}
     latest = {}
@@ -211,7 +226,7 @@ def recall_episodes(
             "artifact_id": source_id,
             "modality": "text",
             "confidence": 1.0,
-            "extraction_method": "scoped_conversation_recall",
+            "extraction_method": ("scoped_durable_report" if row["input_id"] in durable_ids else "scoped_conversation_recall"),
             "uncertainty_reason": report_state or "user statement; not independently verified",
             "observed_at": row["observed_at"],
             "relevance": round(min(1.0, score), 4),

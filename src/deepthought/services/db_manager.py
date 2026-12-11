@@ -13,6 +13,7 @@ import aiosqlite
 from ..config import get_settings
 from ..fact_schema import make_canonical_fact
 from .discord_episode_policy import PRUNE_SQL, retention_limit
+from ..memory import durable_reports
 from .discord_preferences import PREFERENCE_SCHEMA, PREFERENCE_UPSERT, RATING_SCHEMA, RATING_INSERT, STYLES
 from ..memory.graph.pipeline import triples_to_graph_objects
 from ..memory.graph.store import ConversationalGraphObject
@@ -80,6 +81,7 @@ class DBManager:
         CREATE INDEX IF NOT EXISTS idx_discord_episodes_scope_time
         ON discord_memory_episodes(scope, observed_at DESC, input_id DESC)
         """,
+        durable_reports.SCHEMA,
         """
         CREATE TABLE IF NOT EXISTS interactions (
             user_id TEXT,
@@ -473,6 +475,7 @@ class DBManager:
     def __init__(self, db_path: str = DB_PATH) -> None:
         self.db_path = db_path
         self._discord_episode_limit = retention_limit(os.getenv("DISCORD_EPISODE_LIMIT", "0"))
+        self._discord_consolidation = os.getenv("DISCORD_MEMORY_CONSOLIDATION", "0") == "1"
         self._db: aiosqlite.Connection | None = None
         self._initialized = False
 
@@ -903,11 +906,14 @@ class DBManager:
             raise ValueError("Scoped episode requires scope, input ID and text")
         await self.connect()
         assert self._db
-        await self._db.execute(
+        cursor = await self._db.execute(
             "INSERT OR IGNORE INTO discord_memory_episodes "
             "(scope, input_id, text, observed_at, salience) VALUES (?, ?, ?, ?, ?)",
             (scope, input_id, text[:MAX_MEMORY_LENGTH], observed_at, salience),
         )
+        if self._discord_consolidation and cursor.rowcount == 1:
+            for sql, params in durable_reports.statements(scope, input_id, text, observed_at):
+                await self._db.execute(sql, params)
         if self._discord_episode_limit:
             await self._db.execute(PRUNE_SQL, (scope, scope, self._discord_episode_limit))
         await self._db.commit()
@@ -926,6 +932,14 @@ class DBManager:
             "ORDER BY observed_at DESC, input_id DESC LIMIT ?",
             (scope, min(256, limit)),
         ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    async def recall_discord_reports(self, scope: str) -> list[dict[str, Any]]:
+        if not scope or not self._discord_consolidation:
+            return []
+        await self.connect()
+        assert self._db
+        async with self._db.execute(durable_reports.SELECT, (scope, durable_reports.MAX_ROWS)) as cur:
             return [dict(row) for row in await cur.fetchall()]
 
     async def recall_user(self, user_id: int, limit: int | None = None):

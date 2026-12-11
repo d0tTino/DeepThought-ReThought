@@ -648,11 +648,13 @@ class CognitiveCoreService(BaseService):
                             observed_at=turn_timestamp, salience=scored.salience,
                         )
                     rows = await self._db.recall_discord_episodes(memory_key)
+                    durable_rows = await self._db.recall_discord_reports(memory_key) if hasattr(self._db, "recall_discord_reports") else []
                     db_facts, graph_facts, recall_evidence = recall_episodes(
                         rows, scope=memory_key, query=user_input,
                         exclude_input_id=input_id,
                         limit=min(self._top_k, self._retrieval_policy.durable_user_facts),
                         extract=extract_typed_fact_triples_from_turn,
+                        durable_rows=durable_rows,
                     )
                     multimodal_payload = _build_multimodal_memory_payload(
                         input_id=input_id,

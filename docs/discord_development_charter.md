@@ -466,3 +466,20 @@ containers require a shared readable mount. This does not inspect embeddings,
 multimodal data, commitments, other channels or historical event logs,
 and is not a deletion/forgetting command. Hosted tests exercise the actual
 retention SQL and read-only SQLite access.
+
+
+## Checkpoint 26: selective durable report consolidation
+
+Opt-in DISCORD_MEMORY_CONSOLIDATION=1 preserves narrow explicit favorite
+and preferred-name reports from newly accepted text episodes before retention
+prunes old rows. The source utterance and normalized timestamp remain
+available; no LLM summarization, inferred sensitive profile, or historical
+backfill. At most 64 slots and two distinct latest-timestamp values per
+slot per scope; equal-time ambiguity remains visible, newer reports supersede
+older durable copies, and late older events cannot replace a retained newer
+slot. Old raw episodes remain subject to configured retention. Durable recall
+is separately bounded and only supplies matching explicit slot queries,
+deduplicating episode IDs and applying the same temporal precedence policy.
+Memory inspection adds memory: durable (up to five excerpts). The feature
+defaults off, is not a user forgetting or deletion mechanism, and does not
+consolidate projects, events or general conversational facts.

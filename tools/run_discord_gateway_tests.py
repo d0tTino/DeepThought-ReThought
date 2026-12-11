@@ -25,6 +25,7 @@ raise SystemExit(pytest.main([
     str(ROOT / "tests/unit/services/test_discord_gateway_service.py"),
     str(ROOT / "tests/unit/services/test_selector_service.py"),
     str(ROOT / "tests/unit/test_scoped_recall.py"),
+    str(ROOT / "tests/unit/test_durable_reports.py"),
     str(ROOT / "tests/unit/services/test_discord_episode_policy.py"),
     str(ROOT / "tests/unit/eda/test_publisher.py"),
 ]))

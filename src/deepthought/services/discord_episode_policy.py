@@ -37,7 +37,7 @@ def command(text: str) -> str | None:
     stripped = re.sub(r"^(?:<@!?\d+>\s*)+", "", text.strip())
     if not re.match(r"memory\s*:", stripped, re.I):
         return None
-    match = re.fullmatch(r"memory\s*:\s*(status|recent)", stripped, re.I)
+    match = re.fullmatch(r"memory\s*:\s*(status|recent|durable)", stripped, re.I)
     return match[1].lower() if match else "help"
 
 
@@ -57,14 +57,30 @@ class EpisodeInspector:
         scope = channel_memory_key(channel_id, author_id)
         if not scope or not private_dm or participation_reason not in ("addressed", "direct_message"):
             return "Memory inspection requires a verified one-to-one DM."
-        if action not in ("status", "recent"):
-            return "Use memory: status or memory: recent to inspect text episodes in this DM."
+        if action not in ("status", "recent", "durable"):
+            return "Use memory: status, memory: recent or memory: durable to inspect text memory in this DM."
         if self.path is None or not self.path.is_file():
             return "Text-memory inspection is unavailable; no shared episode database is configured or accessible."
         try:
             with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
                 conn.execute("PRAGMA query_only=ON")
                 conn.execute("BEGIN")
+                if action == "durable":
+                    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='discord_durable_reports'").fetchone()
+                    if not exists:
+                        return "No durable report store is available in this database."
+                    total = conn.execute("SELECT COUNT(*) FROM discord_durable_reports WHERE scope=?", (scope,)).fetchone()[0]
+                    rows = conn.execute(
+                        "SELECT observed_at,text FROM discord_durable_reports WHERE scope=? "
+                        "ORDER BY observed_at DESC,predicate,category,value_key LIMIT 5", (scope,),
+                    ).fetchall()
+                    lines = [f"Stored durable reports in this DM: {total}. Showing up to five; not independently verified or necessarily enabled for recall."]
+                    for timestamp, text in rows:
+                        line = f"- {_literal(timestamp, 35)}: {_literal(text, 180)}"
+                        if len("\n".join([*lines,line]).encode("utf-16-le")) // 2 > 1800:
+                            break
+                        lines.append(line)
+                    return "\n".join(lines)
                 count, oldest, latest = conn.execute(
                     "SELECT COUNT(*),MIN(observed_at),MAX(observed_at) FROM discord_memory_episodes WHERE scope=?",
                     (scope,),
