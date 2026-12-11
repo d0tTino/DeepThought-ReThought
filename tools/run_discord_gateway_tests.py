@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 package = types.ModuleType("deepthought")
 package.__path__ = [str(ROOT / "src" / "deepthought")]
 sys.modules["deepthought"] = package
+# Recall is pure Python; avoid unrelated optional vector-store initialization.
+memory = types.ModuleType("deepthought.memory")
+memory.__path__ = [str(ROOT / "src" / "deepthought" / "memory")]
+sys.modules["deepthought.memory"] = memory
 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 import pytest
 
@@ -20,4 +24,6 @@ raise SystemExit(pytest.main([
     "-c", os.devnull, "--noconftest", "-p", "pytest_asyncio.plugin", "-q",
     str(ROOT / "tests/unit/services/test_discord_gateway_service.py"),
     str(ROOT / "tests/unit/services/test_selector_service.py"),
+    str(ROOT / "tests/unit/test_scoped_recall.py"),
+    str(ROOT / "tests/unit/eda/test_publisher.py"),
 ]))

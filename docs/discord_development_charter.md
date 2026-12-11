@@ -409,3 +409,22 @@ publication failures, acknowledgement timing, conflicting identity and
 shutdown. This is not durable exactly-once selection: a crash after publishing
 but before acknowledgement can still replay a result, and in-flight
 aggregation is not persisted. Gateway route checks remain the final boundary.
+
+
+## Checkpoint 23: memory relevance and diagnostic privacy
+
+Scoped recall no longer fills the retrieval budget with irrelevant recent
+or salient episodes. It requires lexical topic overlap or a matching typed
+intent; category-specific favorite requests cannot match unrelated favorite
+categories based on the generic intent word alone. Question, quoted and
+hypothetical turns may be retrieved as relevant utterances but are not
+promoted to typed facts by the simple extractor. This is a conservative
+heuristic, not semantic retrieval or a complete quotation detector.
+Selector ranking telemetry now contains scores, source labels, fixed rejection
+reasons and artifact counts, rather than candidate text, raw context, user
+affinity, personalization state or policy artifacts. Publisher retry logs
+report subject, byte size and exception type, not payload or exception text.
+The actual ranked event still contains response text and operational data;
+existing logs/events are not retroactively deleted. Other telemetry and
+memory retention need a separate audit. Hosted tests now include scoped recall
+and publisher alongside gateway and selector.

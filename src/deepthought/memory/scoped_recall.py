@@ -58,21 +58,47 @@ def recall_episodes(
         and isinstance(row.get("text"), str) and row["text"].strip()
     ]
     q = _tokens(query)
+    if not q:
+        return [], [], []
     vectors = [_tokens(row["text"]) for row in candidates]
     df = Counter(key for vector in vectors for key in vector)
     weights = {key: 1.0 + math.log((1 + len(vectors)) / (1 + count)) for key, count in df.items()}
     ranked = []
     for index, (row, vector) in enumerate(zip(candidates, vectors)):
-        triples = extract(
-            user_id=scope, message=row["text"], timestamp=row["observed_at"],
+        # Questions, quoted utterances and hypothetical statements are not
+        # reliable inputs to the simple declarative fact extractor.
+        text = row["text"].strip()
+        uncertain = ("?" in text or text.startswith(("\"", "\'", ">","`"))
+                     or bool(re.search(r"\b(?:if|suppose|hypothetically|imagine|said|says|pretend)\b", text, re.I)))
+        triples = [] if uncertain else extract(
+            user_id=scope, message=text, timestamp=row["observed_at"],
             source_id=row["input_id"],
         )
         facts = [item for item in triples if item.get("predicate") != "mentioned" and item.get("object_value")]
-        intent_match = any(
-            set(q) & _INTENTS.get(str(fact["predicate"]), set()) for fact in facts
-        )
+        # A generic favorite/plan intent cannot retrieve an unrelated category.
+        # A typed intent is sufficient only when the query has no other topic.
+        intent_match = False
+        for fact in facts:
+            intent_words = _INTENTS.get(str(fact["predicate"]), set())
+            if not set(q) & intent_words:
+                continue
+            topics = set(q) - intent_words - {"current", "remember", "tell", "know", "please"}
+            fact_topics = set(_tokens(str(fact.get("attributes", {}).get("category") or ""))) | set(_tokens(str(fact["object_value"])))
+            if not topics or topics & fact_topics:
+                intent_match = True
+                break
         relevance = _cosine(q, vector, weights)
-        salience = max(0.0, min(1.0, float(row.get("salience", 0.0))))
+        # Recency and salience can break ties but cannot establish relevance.
+        generic = set().union(*_INTENTS.values()) | {"remember", "tell", "know", "please", "current"}
+        topical = set(q) - generic
+        lexical_match = (bool(topical & set(vector)) or (not topical and bool(set(q) & set(vector) & set().union(*_INTENTS.values())))) and relevance >= 0.12
+        if not (intent_match or lexical_match):
+            continue
+        try:
+            salience = float(row.get("salience", 0.0))
+        except (ValueError, TypeError):
+            salience = 0.0
+        salience = max(0.0, min(1.0, salience)) if math.isfinite(salience) else 0.0
         score = 0.68 * relevance + 0.18 * float(intent_match) + 0.09 * salience + 0.05 / (1 + index / 8)
         ranked.append((score, index, row, facts))
     ranked.sort(key=lambda item: (-item[0], item[1]))

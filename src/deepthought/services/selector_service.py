@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import asyncio
+import math
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -420,21 +421,17 @@ class SelectorService:
             "selected_confidence": final_confidence,
             "fallback_reason": fallback_reason,
             "disposition": ranked_payload.disposition,
-            "chosen_policy_artifacts": selected_policy_artifacts,
+            "chosen_policy_artifact_count": len(selected_policy_artifacts),
             "policy_version": self._policy_engine.VERSION,
             "window_seconds": self._window_seconds,
             "candidate_count": len(state.candidates),
-            "context_confidence": state.context_confidence,
-            "social_intent_hints": state.social_intent_hints,
-            "user_history_affinity": state.user_history_affinity,
-            "adaptation_state": state.adaptation_state,
             "weights": {
                 "context_degradation": self._context_degradation_weight,
                 "policy_fit": self._policy_fit_weight,
                 "history_affinity": self._history_affinity_weight,
                 "unsupported_evidence": self._unsupported_evidence_weight,
             },
-            "diagnostics": diagnostics,
+            "diagnostics": [self._diagnostic_metrics(item) for item in diagnostics],
         }
         try:
             await publish_enveloped(
@@ -451,6 +448,23 @@ class SelectorService:
             # A diagnostic publication failure must not replay a ranked result.
             logger.warning("Selector telemetry publication failed", exc_info=True)
 
+
+    @staticmethod
+    def _diagnostic_metrics(item: dict) -> dict:
+        """Expose numeric ranking measurements, never raw text or profile data."""
+        metrics = {}
+        for key in ("confidence", "normalized_confidence", "score"):
+            value = item.get(key)
+            if type(value) in (int, float) and math.isfinite(value):
+                metrics[key] = value
+        metrics["source"] = item.get("source")
+        metrics["rejection_reasons"] = item.get("rejection_reasons", [])
+        metrics["factor_scores"] = {
+            key: value for key, value in item.get("factor_scores", {}).items()
+            if type(value) in (int, float) and math.isfinite(value)
+        }
+        metrics["policy_artifact_count"] = len(item.get("policy_artifacts", []))
+        return metrics
 
     @staticmethod
     async def _settle(messages: list[Msg], *, success: bool) -> None:

@@ -214,7 +214,8 @@ async def test_mixed_source_and_confidence_filters_and_weights(monkeypatch):
     telemetry = svc._publisher.published[1][1]["payload"]
     assert ranked["payload"]["final_response"] == "safe tool"
     rejected = [item for item in telemetry["diagnostics"] if item["rejection_reasons"]]
-    assert rejected and rejected[0]["text"] == "unsafe rule"
+    assert rejected and rejected[0]["source"] == "rule"
+    assert "text" not in rejected[0]
 
 
 @pytest.mark.asyncio
@@ -284,11 +285,11 @@ async def test_context_and_policy_and_affinity_factors_shape_ranking(monkeypatch
     assert telemetry["weights"]["context_degradation"] == pytest.approx(0.25)
 
     top_diag = telemetry["diagnostics"][0]
-    assert top_diag["text"] == "tailored"
+    assert "text" not in top_diag
     assert top_diag["factor_scores"]["policy_fit"] > 0.5
     assert top_diag["factor_scores"]["history_affinity"] > 0.0
     assert top_diag["factor_scores"]["context_degradation"] > 0.0
-    assert top_diag["policy_artifacts"]
+    assert top_diag["policy_artifact_count"] > 0
 
 
 @pytest.mark.asyncio
@@ -394,7 +395,7 @@ async def test_adaptation_state_changes_selector_weight_and_fallback(monkeypatch
     ranked_payload = svc._publisher.published[0][1]
     telemetry_payload = svc._publisher.published[1][1]["payload"]
     assert ranked_payload["payload"]["source"] == "responder:persona"
-    assert telemetry_payload["adaptation_state"]["fallback"]["aggressiveness"] == pytest.approx(0.9)
+    assert "adaptation_state" not in telemetry_payload
 
     fallback_payload = ResponseCandidatesPayload(
         input_id="adapt-selector-fallback",
@@ -519,3 +520,19 @@ async def test_shutdown_releases_unpublished_candidates(service):
     await service.stop()
     assert msg.nacked and not msg.acked
     assert not service._publisher.published
+
+
+@pytest.mark.asyncio
+async def test_selector_telemetry_omits_conversation_and_personalization(service):
+    payload = ResponseCandidatesPayload(input_id="privacy", channel_id="123",
+        candidates=[ResponseCandidate(text="PRIVATE_RESPONSE_TEXT", confidence=0.9,
+            source="responder", safety_metadata={"policy_artifacts": [{"detail": "PRIVATE_ARTIFACT"}]})],
+        social_intent_hints={"private_note": "PRIVATE_SOCIAL"},
+        adaptation_state={"user": {"private_note": "PRIVATE_PROFILE"}},
+        context_confidence={"private_note": "PRIVATE_CONTEXT"},
+        user_history_affinity={"PRIVATE_AFFINITY": 0.5})
+    await service._handle_candidates_event(DummyMsg(payload.to_json()))
+    ranked, telemetry = service._publisher.published
+    assert "PRIVATE_RESPONSE_TEXT" in json.dumps(ranked)
+    assert "PRIVATE_" not in json.dumps(telemetry)
+    assert telemetry[1]["payload"]["diagnostics"][0]["score"] > 0

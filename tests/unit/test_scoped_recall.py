@@ -46,3 +46,29 @@ def test_recall_deduplicates_and_keeps_conflicting_statements():
 def test_recall_no_scope_returns_nothing():
     assert recall_episodes([], scope="", query="x", exclude_input_id="x",
                            limit=4, extract=extract) == ([], [], [])
+
+
+def test_irrelevant_high_salience_and_generic_queries_abstain():
+    rows = [row("s", "a", "My favorite drink is tea", 1.0),
+            row("s", "b", "I finished the garden", 1.0)]
+    for query in ("quantum mechanics", "what is my favorite movie", "what is it"):
+        assert recall_episodes(rows, scope="s", query=query, exclude_input_id="current",
+                               limit=5, extract=extract) == ([], [], [])
+
+
+def test_hypothetical_or_question_is_not_promoted_to_fact():
+    for text in ("If my favorite drink is tea, what happens?", "My favorite drink is tea?",
+                 '"My favorite drink is tea"', "Someone said my favorite drink is tea"):
+        snippets, facts, evidence = recall_episodes(
+            [row("s", "a", text)], scope="s", query="favorite drink",
+            exclude_input_id="current", limit=5, extract=extract)
+        assert snippets and evidence
+        assert facts == []
+
+
+def test_recency_does_not_fill_remaining_budget():
+    snippets, facts, evidence = recall_episodes(
+        [row("s", "new", "I finished the garden", 1.0), row("s", "old", "My favorite drink is tea")],
+        scope="s", query="favorite drink", exclude_input_id="current", limit=5, extract=extract)
+    assert len(snippets) == len(evidence) == 1
+    assert facts == ["[memory:old] reported favorite (drink): tea"]
