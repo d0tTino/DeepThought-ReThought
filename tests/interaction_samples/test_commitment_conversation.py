@@ -87,5 +87,70 @@ class ConversationTests(unittest.TestCase):
         self.assertIsNone(self.ask("show me my tasks", 13, private_dm=False))
 
 
+    def test_contextual_reads_and_planning_help_do_not_execute(self):
+        self.ask("add a task to Review documentation", 10)
+        self.ask("confirm task 10", 11)
+        self.assertIn("Review documentation", self.ask("What is its status?", 12))
+        self.assertIn("No semantic proposal", self.ask("Show me its plan", 13))
+        self.assertIn("commitment: propose 11", self.ask("Help me plan it", 14))
+        self.assertIn("No investigation", self.ask("What did you discover about it?", 15))
+        self.assertIsNone(self.ask("run it", 16))
+        self.assertIsNone(self.ask("cancel it", 17))
+        self.assertIsNone(self.ask("confirm it", 18))
+        with sqlite3.connect(self.store.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM commitment_jobs").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM commitment_semantic_proposals").fetchone()[0], 0)
+
+    def test_focus_expiration_and_scope_isolation(self):
+        self.ask("add a task to Review code", 10)
+        self.ask("confirm task 10", 11)
+        self.assertIn("Which task", self.ask("What is its status?", 12, author_id="999"))
+        self.assertIn("Which task", self.ask("What is its status?", 13, channel_id="999"))
+        self.store = CommitmentStore(self.store.path)
+        self.assertIn("Review code", self.ask("What is its status?", 14, now=399))
+        self.assertIn("Which task", self.ask("What is its status?", 15, now=699))
+
+    def test_explicit_selection_and_list_clear_focus(self):
+        self.ask("add a task to Alpha", 10)
+        self.ask("confirm task 10", 11)
+        self.ask("add a task to Beta", 12)
+        self.ask("confirm task 12", 13)
+        self.assertIn("Beta", self.ask("What is its status?", 14))
+        self.ask("What is the status of task 11?", 15)
+        self.assertIn("Alpha", self.ask("What is its status?", 16))
+        self.ask("Show me my tasks", 17)
+        self.assertIn("Which task", self.ask("What is its status?", 18))
+        self.ask("What is the status of task 11?", 19)
+        self.ask("What is the status of task 99?", 20)
+        self.assertIn("Which task", self.ask("What is its status?", 21))
+
+    def test_late_messages_and_replays_cannot_switch_focus(self):
+        self.ask("add a task to Alpha", 10)
+        self.ask("confirm task 10", 11)
+        self.ask("add a task to Beta", 12)
+        self.ask("confirm task 12", 13)
+        self.ask("What is the status of task 11?", 20)
+        self.ask("What is the status of task 13?", 22)
+        self.ask("What is the status of task 11?", 21)
+        self.ask("What is the status of task 11?", 20)
+        self.assertIn("Which task", self.ask("What is its status?", 19))
+        self.assertIn("Beta", self.ask("What is its status?", 23))
+
+    def test_clear_focus_and_closed_task_prevent_implicit_resolution(self):
+        self.ask("add a task to Alpha", 10)
+        self.ask("confirm task 10", 11)
+        self.store.clear_conversation_focus(channel_id="123", author_id="456", message_id="12")
+        self.assertIn("Which task", self.ask("What is its status?", 13))
+        self.ask("What is the status of task 11?", 14)
+        self.store.clear_conversation_focus(channel_id="123", author_id="456", message_id="13")
+        self.assertIn("Alpha", self.ask("What is its status?", 15))
+        self.ask("clear task focus", 16)
+        self.assertIn("Which task", self.ask("What is its status?", 17))
+        self.ask("What is the status of task 11?", 18)
+        self.store.execute(channel_id="123", author_id="456", message_id="19",
+                           text="commitment: done 11", participation_reason="direct_message")
+        self.assertIn("Which task", self.ask("What is its status?", 20))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -564,15 +564,26 @@ class DiscordGatewayService(BaseService):
         decision = self._participation_decision(message, payload)
         self._participation_counts[decision.reason] += 1
         logger.debug("Discord participation decision: %s", decision.reason)
+        channel = getattr(message, "channel", None)
+        private_dm = verified_private_channel(channel, payload.channel_id, payload.author_id)
+        natural_route = commitment_conversation.route(payload.user_input) if private_dm and not payload.attachments else None
+        if private_dm and (natural_route is None or is_commitment_command(payload.user_input)):
+            # Unrelated turns and explicit commands end the previous task focus.
+            # Version ordering prevents delayed turns from clearing newer focus.
+            try:
+                await asyncio.to_thread(
+                    self._commitments.clear_conversation_focus, channel_id=payload.channel_id,
+                    author_id=payload.author_id, message_id=payload.message_id,
+                )
+            except Exception:
+                logger.warning("Could not clear conversational task focus", exc_info=True)
         if is_commitment_command(payload.user_input):
             # Commands are never forwarded to the model or memory providers.
             if decision.respond and decision.reason in ("addressed", "direct_message"):
                 await self._handle_commitment_command(message, payload, decision.reason)
             return None
-        channel = getattr(message, "channel", None)
         if (decision.respond and decision.reason in ("addressed", "direct_message")
-                and verified_private_channel(channel, payload.channel_id, payload.author_id)
-                and not payload.attachments and commitment_conversation.route(payload.user_input) is not None):
+                and private_dm and natural_route is not None):
             try:
                 response = await asyncio.to_thread(
                     self._commitments.converse, channel_id=payload.channel_id, author_id=payload.author_id,

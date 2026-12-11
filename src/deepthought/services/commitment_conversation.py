@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 
 TTL = 600.0
+FOCUS_TTL = 300.0
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS commitment_conversation_drafts (
     scope TEXT PRIMARY KEY,
@@ -14,6 +15,12 @@ CREATE TABLE IF NOT EXISTS commitment_conversation_drafts (
     title TEXT NOT NULL,
     expires_at REAL NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('pending','confirmed','declined'))
+);
+CREATE TABLE IF NOT EXISTS commitment_conversation_focus (
+    scope TEXT PRIMARY KEY,
+    message_version TEXT NOT NULL,
+    task_id TEXT,
+    expires_at REAL NOT NULL
 );
 """
 ID = r"([1-9][0-9]{0,19})"
@@ -55,6 +62,22 @@ def route(text: str) -> Route | None:
     match = re.fullmatch(r"(confirm|discard) (?:task|commitment) " + ID, normalized.casefold())
     if match:
         return Route(match[1], match[2])
+    for pattern, command in (
+        (r"(?:what is its status|what is the status of (?:that|this) task|how is (?:that|this) task going)", "status"),
+        (r"(?:show me (?:its|that) (?:plan|proposal)|what is the plan for (?:that|this) task)", "proposal"),
+        (r"show me (?:its|that) critique", "critique"),
+        (r"show me (?:its|that) evidence", "evidence"),
+        (r"what did you discover about (?:it|that task)", "investigation"),
+        (r"show me (?:its|that) followups", "followups"),
+        (r"show me (?:its|that) (?:result|report)", "result"),
+        (r"what happened to (?:it|that task)", "history"),
+    ):
+        if re.fullmatch(pattern, lowered):
+            return Route("context_read", command)
+    if re.fullmatch(r"(?:please )?help me plan (?:it|that task|this task)", lowered):
+        return Route("context_help")
+    if re.fullmatch(r"(?:clear task focus|forget which task we are discussing)", lowered):
+        return Route("clear_focus")
     match = re.fullmatch(r"(?:please )?help me plan (?:task|commitment) " + ID, lowered)
     if match:
         return Route("planning_help", match[1])
@@ -99,3 +122,33 @@ def consume(db: sqlite3.Connection, scope: str, draft_id: str) -> None:
     ).rowcount
     if changed != 1:
         raise RuntimeError("Task draft no longer current")
+
+
+def set_focus(db: sqlite3.Connection, scope: str, message_id: str,
+              task_id: str | None, now: float) -> bool:
+    """Versioned pointer; a delayed turn cannot revive an older selection."""
+    if task_id is not None:
+        row = db.execute("SELECT status FROM commitments WHERE scope=? AND task_id=?",
+                         (scope, task_id)).fetchone()
+        if not row or row[0] != "open":
+            task_id = None
+    changed = db.execute(
+        "INSERT INTO commitment_conversation_focus VALUES(?,?,?,?) "
+        "ON CONFLICT(scope) DO UPDATE SET message_version=excluded.message_version,"
+        "task_id=excluded.task_id,expires_at=excluded.expires_at "
+        "WHERE excluded.message_version > commitment_conversation_focus.message_version",
+        (scope, message_id.zfill(20), task_id, now + FOCUS_TTL if task_id else 0),
+    ).rowcount
+    return changed == 1
+
+
+def resolve_focus(db: sqlite3.Connection, scope: str, message_id: str, now: float) -> str | None:
+    row = db.execute(
+        "SELECT f.task_id,f.message_version,f.expires_at,c.status "
+        "FROM commitment_conversation_focus f LEFT JOIN commitments c "
+        "ON c.scope=f.scope AND c.task_id=f.task_id WHERE f.scope=?", (scope,)
+    ).fetchone()
+    if (not row or not row[0] or row[3] != "open" or now >= row[2]
+            or message_id.zfill(20) <= row[1]):
+        return None
+    return row[0]

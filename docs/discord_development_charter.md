@@ -360,3 +360,19 @@ continues through the standard pipeline. Explicit commitment commands also
 remain available when the bus publisher is absent. This is intentionally
 a deterministic first interface rather than arbitrary intent classification;
 no natural-language external execution or destructive mutation is enabled.
+
+
+## Checkpoint 20: scoped conversational continuity
+
+Natural-language task confirmation or an explicit task-specific read sets a
+private, versioned task-focus pointer for five minutes. Follow-up phrases
+such as "what is its status?", "show me its plan", "show me its evidence",
+and "help me plan it" resolve only against that pointer, never against
+a guessed task, shared memory or a model prediction. Successful contextual
+reads refresh the window. Closed or missing tasks, list-level requests,
+new drafts, unrelated DM turns, explicit commands and explicit focus clearing
+invalidate selection. Old messages cannot override newer selections or
+tombstones. The focus pointer persists across restarts within its TTL.
+Contextual references support read-only inspection and planning guidance,
+not confirmation, cancellation, external research or execution authority.
+A missing or expired pointer prompts the user to identify a task explicitly.

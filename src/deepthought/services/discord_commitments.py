@@ -115,6 +115,18 @@ class CommitmentStore:
                 )
                 return response
 
+    def clear_conversation_focus(self, *, channel_id: str | None, author_id: str | None,
+                                 message_id: str | None) -> None:
+        scope = channel_memory_key(channel_id, author_id)
+        if not scope or not _snowflake(message_id) or not self.path.exists():
+            return
+        assert message_id is not None
+        with closing(sqlite3.connect(self.path, timeout=3.0)) as db:
+            db.executescript(_SCHEMA + conversation.SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                conversation.set_focus(db, scope, message_id, None, time.time())
+
     def converse(self, *, channel_id: str | None, author_id: str | None,
                  message_id: str | None, text: str, private_dm: bool,
                  participation_reason: str, now: float | None = None) -> str | None:
@@ -146,8 +158,23 @@ class CommitmentStore:
     @staticmethod
     def _converse(db: sqlite3.Connection, scope: str, message_id: str,
                   route: conversation.Route, now: float) -> str:
+        if route.kind in ("context_read", "context_help"):
+            task_id = conversation.resolve_focus(db, scope, message_id, now)
+            if task_id is None:
+                return "Which task do you mean? Say show me my tasks, then ask about a specific task ID."
+            route = (conversation.Route("read", route.argument + " " + task_id)
+                     if route.kind == "context_read" else conversation.Route("planning_help", task_id))
+        if route.kind == "clear_focus":
+            conversation.set_focus(db, scope, message_id, None, now)
+            return "Task conversation focus cleared. No commitments changed."
         if route.kind == "read":
-            return CommitmentStore._apply(db, scope, message_id, route.argument, private_dm=True)
+            parts = route.argument.split()
+            task_id = parts[1] if len(parts) == 2 else None
+            conversation.set_focus(db, scope, message_id, task_id, now)
+            response = CommitmentStore._apply(db, scope, message_id, route.argument, private_dm=True)
+            return response
+        if route.kind in ("invalid_title", "draft", "discard"):
+            conversation.set_focus(db, scope, message_id, None, now)
         if route.kind == "invalid_title":
             return "Please describe the task in 1–120 characters. Nothing was recorded."
         if route.kind == "draft":
@@ -157,6 +184,7 @@ class CommitmentStore:
                     f"To record it, say confirm task {message_id} within ten minutes. "
                     f"Or say discard task {message_id}. No work has been authorized.")
         if route.kind == "planning_help":
+            conversation.set_focus(db, scope, message_id, route.argument, now)
             row = db.execute("SELECT status FROM commitments WHERE scope=? AND task_id=?",
                              (scope, route.argument)).fetchone()
             if not row or row[0] != "open":
@@ -176,6 +204,7 @@ class CommitmentStore:
                 return f"You already have {MAX_OPEN} open tasks. Close one first; draft not recorded."
             response = CommitmentStore._apply(db, scope, message_id, "add " + title, private_dm=True)
             conversation.consume(db, scope, route.argument)
+            conversation.set_focus(db, scope, message_id, message_id, now)
             return response
         raise ValueError("Unknown conversation route")
 
