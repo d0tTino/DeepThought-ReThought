@@ -310,7 +310,7 @@ def decode_payload_or_envelope(subject: str, data: Dict[str, Any]) -> tuple[Dict
     """
 
     if "payload" in data and "schema_version" in data:
-        envelope = validate_envelope(data)
+        envelope = validate_cross_service_envelope(subject, data)
         payload = decode_payload(subject, envelope.payload)
         return payload, {
             "event_id": envelope.event_id,

@@ -160,6 +160,7 @@ class DiscordGatewayService(BaseService):
         interaction_policy: HumanInteractionPolicy | None = None,
         participation_policy: ParticipationPolicy | None = None,
         commitment_store: CommitmentStore | None = None,
+        allow_untracked_responses: bool = False,
         clock: Callable[[], float] = monotonic,
         sleeper: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -180,8 +181,9 @@ class DiscordGatewayService(BaseService):
         self._research_slots = asyncio.Semaphore(1)
         self._commitment_worker_task: asyncio.Task[None] | None = None
         self._commitment_worker_stop = asyncio.Event()
-        self._pending_routes: dict[str, _PendingRoute] = {}
-        self._message_input_index: dict[str, str] = {}
+        self._allow_untracked_responses = allow_untracked_responses
+        self._pending_routes: OrderedDict[str, _PendingRoute] = OrderedDict()
+        self._message_input_index: OrderedDict[str, str] = OrderedDict()
         self._interaction_policy = interaction_policy or HumanInteractionPolicy()
         ambient_channels = frozenset(
             item.strip() for item in os.getenv("DISCORD_AMBIENT_CHANNEL_IDS", "").split(",")
@@ -613,6 +615,9 @@ class DiscordGatewayService(BaseService):
                 payload.recent_turn_summary = " | ".join(recent_user_turns[-3:])
         if payload.input_id and payload.message_id:
             self._message_input_index[payload.message_id] = payload.input_id
+            self._message_input_index.move_to_end(payload.message_id)
+            while len(self._message_input_index) > 4096:
+                self._message_input_index.popitem(last=False)
 
         if payload.input_id and payload.channel_id:
             self._pending_routes[payload.input_id] = _PendingRoute(
@@ -621,6 +626,9 @@ class DiscordGatewayService(BaseService):
                 thread_id=payload.thread_id,
                 author_id=payload.author_id,
             )
+            self._pending_routes.move_to_end(payload.input_id)
+            while len(self._pending_routes) > 4096:
+                self._pending_routes.popitem(last=False)
 
         envelope = EventEnvelope.build(
             subject=EventSubjects.INPUT_RECEIVED,
@@ -876,8 +884,9 @@ class DiscordGatewayService(BaseService):
             return False
 
         channel = await self._resolve_channel(channel_id, thread_id)
-        if channel is None:
-            return True
+        if channel is None or str(getattr(channel, "id", "")) != (thread_id or channel_id):
+            logger.warning("Discord destination unavailable or mismatched; no message sent")
+            return False
 
         decision = self._interaction_policy.decide(
             message_text=content,
@@ -985,6 +994,9 @@ class DiscordGatewayService(BaseService):
             if input_id and input_id in self._delivery_inflight:
                 return await msg.nak()
             route = self._pending_routes.get(input_id or "")
+            if route is None and not self._allow_untracked_responses:
+                logger.warning("Discarding ranked response without a pending Discord route")
+                return await msg.ack()
             if route and (
                 (payload.channel_id is not None and payload.channel_id != route.channel_id)
                 or (payload.thread_id is not None and payload.thread_id != route.thread_id)
@@ -1019,10 +1031,10 @@ class DiscordGatewayService(BaseService):
                 return await msg.ack()
 
             route = self._pending_routes.get(payload.input_id or "") if payload.input_id else None
-            channel_id = payload.channel_id or (route.channel_id if route else None)
-            reply_to_message_id = payload.reply_to_message_id or (route.source_message_id if route else None)
-            thread_id = payload.thread_id or (route.thread_id if route else None)
-            author_id = payload.author_id or (route.author_id if route else None)
+            channel_id = route.channel_id if route else payload.channel_id
+            reply_to_message_id = route.source_message_id if route else payload.reply_to_message_id
+            thread_id = route.thread_id if route else payload.thread_id
+            author_id = route.author_id if route else payload.author_id
             if not channel_id:
                 logger.warning("No channel mapping found for ranked response input_id=%s", payload.input_id)
             else:

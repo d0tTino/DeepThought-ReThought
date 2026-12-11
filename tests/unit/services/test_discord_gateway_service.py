@@ -141,7 +141,7 @@ class DummyDiscordClient:
         return channel
 
 
-def build_service(monkeypatch, participation_policy=None):
+def build_service(monkeypatch, participation_policy=None, *, allow_untracked_responses=True):
     import deepthought.services.base as base_mod
 
     fake_clock = FakeClock()
@@ -155,6 +155,7 @@ def build_service(monkeypatch, participation_policy=None):
         clock=fake_clock,
         sleeper=fake_clock.sleep,
         participation_policy=participation_policy or ParticipationPolicy(legacy_all=True),
+        allow_untracked_responses=allow_untracked_responses,
     )
     return service, fake_clock, discord_client
 
@@ -294,7 +295,7 @@ def test_ranked_response_invalid_payload_naks(monkeypatch):
     assert msg.ack_calls == 0
 
 
-def test_send_channel_message_invalid_channel_or_thread_id_returns_true(monkeypatch):
+def test_send_channel_message_invalid_channel_or_thread_id_returns_false(monkeypatch):
     service, _fake_clock, discord_client = build_service(monkeypatch)
     sent_channel = run(
         service._send_channel_message(
@@ -317,8 +318,8 @@ def test_send_channel_message_invalid_channel_or_thread_id_returns_true(monkeypa
         )
     )
 
-    assert sent_channel is True
-    assert sent_thread is True
+    assert sent_channel is False
+    assert sent_thread is False
     assert discord_client.channel.messages == []
     assert discord_client.thread.messages == []
 
@@ -346,7 +347,7 @@ def test_send_channel_message_falls_back_to_fetch_channel_for_cache_miss(monkeyp
     assert sent_kwargs["reference"] == DummyMessageReference(message_id=444, channel_id=123, fail_if_not_exists=False)
 
 
-def test_send_channel_message_missing_channel_lookup_returns_true(monkeypatch):
+def test_send_channel_message_missing_channel_lookup_returns_false(monkeypatch):
     service, _fake_clock, discord_client = build_service(monkeypatch)
     sent = run(
         service._send_channel_message(
@@ -359,7 +360,7 @@ def test_send_channel_message_missing_channel_lookup_returns_true(monkeypatch):
         )
     )
 
-    assert sent is True
+    assert sent is False
     assert discord_client.channel.messages == []
     assert discord_client.fetch_calls == [321]
 
@@ -684,3 +685,63 @@ def test_private_natural_task_confirmation_bypasses_event_bus(monkeypatch, tmp_p
     assert service._publisher.published == []
     assert run(service.handle_discord_message(message("Tell me about birds", 103))) is not None
     assert service._publisher.published[-1][0] == EventSubjects.INPUT_RECEIVED
+
+
+def test_default_gateway_requires_correlated_route(monkeypatch):
+    service, _, client = build_service(monkeypatch, allow_untracked_responses=False)
+    unknown = DummyMsg(ResponseRankedPayload(
+        final_response="untracked", input_id="unknown", channel_id="123",
+    ).to_json())
+    run(service._handle_ranked_response(unknown))
+    assert unknown.acked and not client.channel.messages
+
+    message = SimpleNamespace(content="hello", id=999, author=SimpleNamespace(id=5, bot=False),
+                              channel=client.channel, guild=SimpleNamespace(id=7))
+    input_id = run(service.handle_discord_message(message))
+    assert input_id
+    ranked = ResponseRankedPayload(final_response="correlated", input_id=input_id)
+    msg = DummyMsg(ranked.to_json())
+    run(service._handle_ranked_response(msg))
+    assert msg.acked and client.channel.messages[-1][0] == "correlated"
+    assert input_id not in service._pending_routes
+    run(service._handle_ranked_response(DummyMsg(ranked.to_json())))
+    assert len(client.channel.messages) == 1
+
+
+def test_unavailable_route_is_not_marked_delivered(monkeypatch):
+    from deepthought.services.discord_gateway_service import _PendingRoute
+
+    service, _, client = build_service(monkeypatch, allow_untracked_responses=False)
+    service._pending_routes["waiting"] = _PendingRoute("321", None, None, "5")
+    ranked = ResponseRankedPayload(final_response="reply", input_id="waiting")
+    msg = DummyMsg(ranked.to_json())
+    run(service._handle_ranked_response(msg))
+    assert msg.nacked and not msg.acked
+    assert "waiting" in service._pending_routes and "waiting" not in service._terminal_inputs
+    assert not client.channel.messages
+
+
+def test_wrong_envelope_subject_cannot_route_ranked_response(monkeypatch):
+    from deepthought.services.discord_gateway_service import _PendingRoute
+
+    service, _, client = build_service(monkeypatch, allow_untracked_responses=False)
+    service._pending_routes["known"] = _PendingRoute("123", None, None, "5")
+    envelope = EventEnvelope.build(
+        subject=EventSubjects.INPUT_RECEIVED,
+        payload=json.loads(ResponseRankedPayload(final_response="wrong", input_id="known").to_json()),
+        producer="test",
+    )
+    msg = DummyMsg(json.dumps(envelope.__dict__))
+    run(service._handle_ranked_response(msg))
+    assert msg.nacked and not client.channel.messages
+    assert "known" in service._pending_routes
+
+
+def test_mismatched_resolved_channel_cannot_send(monkeypatch):
+    service, _, client = build_service(monkeypatch)
+    client._cache[321] = client.channel
+    assert run(service._send_channel_message(
+        "321", content="wrong", reply_to_message_id=None, thread_id=None,
+        author_id=None, interaction_metadata=None,
+    )) is False
+    assert not client.channel.messages

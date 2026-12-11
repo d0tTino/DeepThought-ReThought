@@ -38,6 +38,10 @@ jobs:
         run: python tests/interaction_samples/test_commitment_followup.py
       - name: Test natural-language task interface and confirmation
         run: python -I tests/interaction_samples/test_commitment_conversation.py
+      - name: Install minimal gateway test dependencies
+        run: python -m pip install pytest==7.4.2 nats-py==2.6.0
+      - name: Exercise real gateway service with mocked transports
+        run: python tools/run_discord_gateway_tests.py
       - name: Export behavioral report
         if: always()
         run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json

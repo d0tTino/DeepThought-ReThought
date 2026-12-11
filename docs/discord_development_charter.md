@@ -376,3 +376,20 @@ tombstones. The focus pointer persists across restarts within its TTL.
 Contextual references support read-only inspection and planning guidance,
 not confirmation, cancellation, external research or execution authority.
 A missing or expired pointer prompts the user to identify a task explicitly.
+
+
+## Checkpoint 21: operational delivery correctness and hosted integration tests
+
+The canonical gateway now refuses ranked replies without a pending inbound
+route, instead of trusting destination IDs supplied by an unrelated event.
+An explicit constructor opt-out exists only for legacy test/integration
+callers; the runtime default is fail-closed. Correlated delivery uses the
+original inbound route as authority and checks the resolved channel identity.
+Missing or wrong channels return failure rather than false delivery success.
+Pending routes and inbound message indexes are bounded to 4096 records; late
+responses after eviction/restart are dropped rather than routed arbitrarily.
+Envelope decoding checks the expected canonical subject. A dedicated hosted
+gateway test runner loads real service, EDA and SQLite code, bypassing only
+the heavyweight root package initializer and using mocked Discord/NATS
+transports; this does not establish live transport or full package startup.
+The existing self-hosted full CI remains required for production readiness.
