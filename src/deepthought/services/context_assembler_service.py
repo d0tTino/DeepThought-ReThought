@@ -50,6 +50,7 @@ class _PendingAssembly:
     provider_payloads: dict[str, dict[str, Any]] = field(default_factory=dict)
     trace_id: str | None = None
     required_providers: set[str] = field(default_factory=set)
+    requested_providers: set[str] = field(default_factory=lambda: {"memory", "social", "perception"})
     provider_deadlines: dict[str, float] = field(default_factory=dict)
     provider_received_at: dict[str, float] = field(default_factory=dict)
     provider_missing_reasons: dict[str, str | None] = field(default_factory=dict)
@@ -336,6 +337,14 @@ class ContextAssemblerService:
             return self._QOS_PROFILES["fact_check"]
         return self._QOS_PROFILES["fast_chat"]
 
+    def _requested_providers(self, payload: dict[str, Any], profile: _QoSProfile) -> set[str]:
+        # Discord social intent is already derived from the authoritative turn
+        # in _build_context_payload. Text-only requests need no perception.
+        if (is_discord_request(payload) and not payload.get("attachments")
+                and profile.name in ("fast_chat", "fact_check")):
+            return {"memory"}
+        return set(self._PROVIDER_ORDER)
+
     def _provider_timeout_for_profile(
         self, provider: str, profile: _QoSProfile
     ) -> float:
@@ -382,6 +391,8 @@ class ContextAssemblerService:
         *,
         now: float,
     ) -> str | None:
+        if provider not in pending.requested_providers:
+            return None
         if (
             provider in pending.provider_missing_reasons
             and pending.provider_missing_reasons[provider]
@@ -431,6 +442,7 @@ class ContextAssemblerService:
         target_providers = (
             providers if providers is not None else set(self._PROVIDER_ORDER)
         )
+        publications = []
         for provider in self._PROVIDER_ORDER:
             if provider not in target_providers:
                 continue
@@ -442,9 +454,14 @@ class ContextAssemblerService:
                 trace_id=trace_id,
                 causation_id=causation_id,
             )
-            await self._publisher.publish(
+            publications.append(self._publisher.publish(
                 subject, envelope.__dict__, use_jetstream=True
-            )
+            ))
+        # Independent providers do not need sequential JetStream acknowledgements.
+        results = await asyncio.gather(*publications, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def _handle_input_received(self, msg: Msg) -> None:
         try:
@@ -460,13 +477,15 @@ class ContextAssemblerService:
                 raise ValueError("Input payload missing required fields")
 
             profile = self._classify_request_profile(payload)
+            requested = self._requested_providers(payload, profile)
+            adaptation_state = await self._load_adaptation_state(payload)
+            # Start provider deadlines after the independent preference lookup.
             loop_time = asyncio.get_running_loop().time()
             provider_deadlines = {
                 provider: loop_time
                 + self._provider_timeout_for_profile(provider, profile)
                 for provider in self._PROVIDER_ORDER
             }
-            adaptation_state = await self._load_adaptation_state(payload)
             payload["adaptation_state"] = adaptation_state
             payload["qos_profile"] = profile.name
             pending = _PendingAssembly(
@@ -476,7 +495,8 @@ class ContextAssemblerService:
                     if isinstance(envelope_meta.get("trace_id"), str)
                     else None
                 ),
-                required_providers=set(profile.required_providers),
+                required_providers=set(profile.required_providers) & requested,
+                requested_providers=requested,
                 provider_deadlines=provider_deadlines,
                 provider_missing_reasons={
                     provider: None for provider in self._PROVIDER_ORDER
@@ -495,7 +515,7 @@ class ContextAssemblerService:
                 payload,
                 trace_id=pending.trace_id,
                 causation_id=causation_id,
-                providers=set(self._PROVIDER_ORDER),
+                providers=requested,
             )
             asyncio.create_task(self._await_and_publish(input_id))
             await msg.ack()
@@ -549,6 +569,9 @@ class ContextAssemblerService:
                 self._purge_expired_published(loop_now)
                 pending = self._pending.get(input_id)
                 if pending is not None and not pending.published:
+                    if provider_name not in pending.requested_providers:
+                        await msg.ack()
+                        return
                     if (
                         pending.trace_id
                         and response_trace_id
@@ -732,9 +755,17 @@ class ContextAssemblerService:
                 social_signals["preference_command_status"] = status
 
         perception_payload = pending.provider_payloads.get("perception", {})
-        multimodal = self._normalize_multimodal(
-            perception_payload.get("multimodal_interpretations", perception_payload)
-        )
+        if "perception" not in pending.requested_providers or (is_discord_request(request) and not request.get("attachments") and not perception_payload):
+            # Absence of an attachment is not low-confidence visual evidence.
+            multimodal = self._normalize_multimodal({
+                "summary": "No attachment was supplied.",
+                "confidence": {"low_confidence": False},
+                "fallback": {"ask_clarifying_question": False, "reason": ""},
+            })
+        else:
+            multimodal = self._normalize_multimodal(
+                perception_payload.get("multimodal_interpretations", perception_payload)
+            )
         evidence: list[dict[str, Any]] = []
         memory_evidence = retrieved.get("evidence") if isinstance(retrieved, dict) else None
         if isinstance(memory_evidence, list):
@@ -823,7 +854,8 @@ class ContextAssemblerService:
                 missing.append(provider)
                 missing_reasons[provider] = missing_reason
             provider_timings[provider] = {
-                "deadline_offset_ms": deadline_offset_ms,
+                "requested": provider in pending.requested_providers,
+                "deadline_offset_ms": deadline_offset_ms if provider in pending.requested_providers else None,
                 "received_offset_ms": received_offset_ms,
                 "timed_out": missing_reason == "timeout",
                 "missing_reason": missing_reason,
@@ -857,6 +889,7 @@ class ContextAssemblerService:
             "missing_providers": missing,
             "provider_missing_reasons": missing_reasons,
             "required_providers": required_providers,
+            "requested_providers": [p for p in self._PROVIDER_ORDER if p in pending.requested_providers],
             "missing_reasons": missing_reasons,
             "quality_score": max(0.0, min(1.0, quality_score)),
             "window_ms": int(self._wait_window_seconds * 1000),

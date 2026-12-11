@@ -501,3 +501,21 @@ The same upgraded writable SQLite DB must be used by gateway and core.
 No global forgetting, secure physical erasure, or cross-process cache
 invalidation is claimed. Tests cover exact scope, expiry, replay,
 supersession and opt-in configuration.
+
+
+## Checkpoint 28: demand-driven context assembly
+
+Canonical Discord text-only fast-chat and fact-check turns request memory
+only. Their social intent is already derived locally from the original
+turn; skipping the unused social provider and irrelevant perception provider
+reduces fanout from three to one (67% fewer provider requests for this
+path). Attachment, high-risk and legacy routes retain full fanout. Missing
+perception on a text-only Discord turn is not treated as low-confidence
+visual evidence; intentionally skipped providers are identified in timing
+metadata and excluded from missing-provider penalties. Provider deadlines
+start after adaptation lookup, and independent fanout publications run
+concurrently rather than serially. Actual assembler tests exercise provider
+admission, unchanged attachment/risk/legacy paths, preference continuity,
+and concurrency. This is event-count improvement, not a measured end-to-end
+latency or inference-cost claim. Publication recovery, integration and
+actual model quality remain separate work.
