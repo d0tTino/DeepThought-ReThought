@@ -538,3 +538,25 @@ a live benchmark. Defaults off pending deployment evaluation. Hosted tests
 load actual RemoteLLM with a fake backend and publisher.
 
 The current-turn echo and exact channel/participant bookkeeping emitted by the core are permitted; any other retrieved fact retains the full candidate budget. This avoids making the optimization unreachable on ordinary first turns.
+
+
+## Checkpoint 30: intellectual quality and evidence honesty
+
+Generation guidance now explicitly checks premises, avoids agreement for
+approval and disagreement for performance, separates observations from
+speculation, acknowledges corrections, and validates feelings without
+inventing motives. Ordinary answers need not cite irrelevant memory.
+The responder accounts for bracketed namespaced evidence references in
+actual candidate text: known IDs are recorded, unknown IDs and missing
+required citations flagged; known references remain unverified as to
+entailment. Evidence presence alone no longer marks an answer supported.
+No-evidence ordinary replies are not penalized solely for lacking sources.
+This is reference accounting, not automated truth or sycophancy detection.
+
+The synthetic intellectual-quality fixture contains 12 cases with human
+rubrics, and tools/intellectual_quality_eval.py inventories them by default.
+An explicit --endpoint runs the actual prompt against a chosen HTTP backend
+and saves candidate answers, timings, failures and unscored rubric entries.
+Compare baseline and updated revisions using the same endpoint, settings
+and repeated trials; manually score blinded answers. CI tests the reference
+accounting and prompt/handler contracts, not actual model intelligence.
