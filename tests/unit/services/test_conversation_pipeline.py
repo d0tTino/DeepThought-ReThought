@@ -295,23 +295,24 @@ async def test_real_jetstream_http_smoke(monkeypatch,tmp_path):
     memory=Subscriber(nc,js)
     publisher=Publisher(nc,js)
     p.bus=publisher
+    for component in (p.assembler,p.selector,p.remote):
+        component._publisher=publisher
+        component._subscriber=Subscriber(nc,js)
+    p.gateway._nc=gateway_nc
+    p.gateway._js=gateway_nc.jetstream()
+    p.gateway._publisher=Publisher(gateway_nc,p.gateway._js)
+    p.gateway._subscriber=Subscriber(gateway_nc,p.gateway._js)
     try:
         # Confirm the actual bootstrap covers all registered subjects, without overlap.
         general=await js.stream_info("deepthought_events")
         perception=await js.stream_info("PERCEPTION")
         assert general.config.subjects==setup_jetstream.GENERAL_SUBJECTS
         assert perception.config.subjects==["dtr.perception.>"]
-        for subject in SUBJECT_REGISTRY:
+        # Publisher canonicalizes legacy aliases (including chat.raw).
+        for subject in {metadata.canonical for metadata in SUBJECT_REGISTRY.values()}:
             def matches(pattern):
                 return subject.startswith(pattern[:-1]) if pattern.endswith(">") else subject==pattern
             assert sum(matches(pattern) for pattern in general.config.subjects+perception.config.subjects)==1, subject
-        for component in (p.assembler,p.selector,p.remote):
-            component._publisher=publisher
-            component._subscriber=Subscriber(nc,js)
-        p.gateway._nc=gateway_nc
-        p.gateway._js=gateway_nc.jetstream()
-        p.gateway._publisher=Publisher(gateway_nc,p.gateway._js)
-        p.gateway._subscriber=Subscriber(gateway_nc,p.gateway._js)
         assert await memory.subscribe(subject=E.MEMORY_RETRIEVAL_REQUESTED,
             handler=p.memory,use_jetstream=True,durable="smoke_memory")
         assert await p.assembler.start()
