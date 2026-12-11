@@ -745,3 +745,45 @@ def test_mismatched_resolved_channel_cannot_send(monkeypatch):
         author_id=None, interaction_metadata=None,
     )) is False
     assert not client.channel.messages
+
+
+def test_memory_inspection_routes_only_private_commands_without_event_bus(monkeypatch, tmp_path):
+    import sqlite3
+    from deepthought.services.discord_episode_policy import EpisodeInspector
+    from deepthought.services.discord_commitments import CommitmentStore
+    from deepthought.services.memory_scope import channel_memory_key
+
+    service, _, client = build_service(monkeypatch, ParticipationPolicy())
+    service._commitments = CommitmentStore(tmp_path / "commitments.sqlite3")
+    path = tmp_path / "memory.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE discord_memory_episodes(scope TEXT,input_id TEXT,text TEXT,observed_at TEXT,salience REAL)")
+        db.execute("INSERT INTO discord_memory_episodes VALUES(?,?,?,?,?)",
+                   (channel_memory_key("123", "5"), "1", "My favorite drink is tea", "2026-12-11", 1))
+    service._episode_inspector = EpisodeInspector(path)
+    author = SimpleNamespace(id=5, name="alice", display_name="Alice", bot=False)
+    client.user = SimpleNamespace(id=42)
+    message = SimpleNamespace(content="<@42> memory: recent", id=100, author=author,
+                              channel=client.channel, guild=SimpleNamespace(id=7),
+                              attachments=[], mentions=[client.user])
+    run(service.handle_discord_message(message))
+    assert not client.channel.messages
+    assert not service._publisher.published
+
+    client.channel.type = "private"
+    client.channel.recipient = author
+    message.guild = None
+    message.content = "memory: recent"
+    message.id = 101
+    message.mentions = []
+    run(service.handle_discord_message(message))
+    assert "My favorite drink is tea" in client.channel.messages[-1][0]
+    assert not service._publisher.published
+
+    message.content = "memory: delete everything"
+    message.id = 102
+    run(service.handle_discord_message(message))
+    assert "Use memory: status" in client.channel.messages[-1][0]
+    assert not service._publisher.published
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM discord_memory_episodes").fetchone()[0] == 1
