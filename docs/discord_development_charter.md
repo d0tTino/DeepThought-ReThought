@@ -445,3 +445,24 @@ The model prompt distinguishes current reported values from historical and
 unresolved reports. This is a narrow lexical policy, not general temporal
 reasoning, retraction, or a deletion mechanism. Tests use the real extractor
 and include scope, history, equal timestamps, temporary and multi-valued cases.
+
+
+## Checkpoint 25: operator-controlled text episode retention and inspection
+
+The SQLite text episode write path supports DISCORD_EPISODE_LIMIT=256..100000
+(0/default leaves existing retention unchanged). On writing an episode,
+older rows beyond the configured per-scope limit are deleted in the same
+transaction; ordering matches recall. This is opt-in destructive retention,
+not summarization or a global database size cap. Inactive scopes are not
+pruned until their next write. Existing scoped recall considers only the
+newest 256; long-term durable fact consolidation remains future work.
+If the operator sets DISCORD_MEMORY_INSPECTION_DB to the same accessible
+SQLite file used by the cognitive core (social_graph_db), verified private
+DMs can use memory: status or memory: recent. A read-only connection
+reports count/date range or up to five bounded text excerpts for the exact
+user/channel scope. No database creation, external model calls or mutation
+from inspection; unsupported memory commands are intercepted. Separate
+containers require a shared readable mount. This does not inspect embeddings,
+multimodal data, commitments, other channels or historical event logs,
+and is not a deletion/forgetting command. Hosted tests exercise the actual
+retention SQL and read-only SQLite access.

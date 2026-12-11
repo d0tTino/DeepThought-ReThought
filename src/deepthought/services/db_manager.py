@@ -12,6 +12,7 @@ import aiosqlite
 
 from ..config import get_settings
 from ..fact_schema import make_canonical_fact
+from .discord_episode_policy import PRUNE_SQL, retention_limit
 from .discord_preferences import PREFERENCE_SCHEMA, PREFERENCE_UPSERT, RATING_SCHEMA, RATING_INSERT, STYLES
 from ..memory.graph.pipeline import triples_to_graph_objects
 from ..memory.graph.store import ConversationalGraphObject
@@ -471,6 +472,7 @@ class DBManager:
 
     def __init__(self, db_path: str = DB_PATH) -> None:
         self.db_path = db_path
+        self._discord_episode_limit = retention_limit(os.getenv("DISCORD_EPISODE_LIMIT", "0"))
         self._db: aiosqlite.Connection | None = None
         self._initialized = False
 
@@ -906,6 +908,8 @@ class DBManager:
             "(scope, input_id, text, observed_at, salience) VALUES (?, ?, ?, ?, ?)",
             (scope, input_id, text[:MAX_MEMORY_LENGTH], observed_at, salience),
         )
+        if self._discord_episode_limit:
+            await self._db.execute(PRUNE_SQL, (scope, scope, self._discord_episode_limit))
         await self._db.commit()
 
     async def recall_discord_episodes(

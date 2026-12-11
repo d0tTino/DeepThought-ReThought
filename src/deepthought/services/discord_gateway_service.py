@@ -30,6 +30,7 @@ from . import commitment_research as research
 from . import commitment_investigation as investigation
 from . import commitment_followup as followup
 from . import commitment_conversation as commitment_conversation
+from .discord_episode_policy import EpisodeInspector, command as memory_command
 from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,7 @@ class DiscordGatewayService(BaseService):
         self._commitments = commitment_store or CommitmentStore(
             os.getenv("DISCORD_COMMITMENTS_DB", "data/discord_commitments.sqlite3")
         )
+        self._episode_inspector = EpisodeInspector(os.getenv("DISCORD_MEMORY_INSPECTION_DB", ""))
         self._semantic_planner_endpoint = os.getenv("DISCORD_PLANNER_ENDPOINT", "").strip()
         self._semantic_planner_slots = asyncio.Semaphore(2)
         self._research_enabled = os.getenv("DISCORD_RESEARCH_ENABLED", "") == "1"
@@ -579,6 +581,17 @@ class DiscordGatewayService(BaseService):
                 )
             except Exception:
                 logger.warning("Could not clear conversational task focus", exc_info=True)
+        memory_action = memory_command(payload.user_input)
+        if memory_action is not None:
+            # Never forward inspection commands to memory/model providers.
+            if decision.respond and decision.reason in ("addressed", "direct_message") and private_dm and not payload.attachments:
+                response = await asyncio.to_thread(
+                    self._episode_inspector.inspect, channel_id=payload.channel_id,
+                    author_id=payload.author_id, action=memory_action, private_dm=True,
+                    participation_reason=decision.reason,
+                )
+                await channel.send(response)
+            return None
         if is_commitment_command(payload.user_input):
             # Commands are never forwarded to the model or memory providers.
             if decision.respond and decision.reason in ("addressed", "direct_message"):
