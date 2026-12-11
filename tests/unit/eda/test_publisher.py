@@ -94,7 +94,8 @@ async def test_publish_enveloped_builds_required_envelope_metadata():
     )
 
     assert js.attempts == 2
-    assert js.last_subject == "dtr.social.signals.retrieved"
+    assert js.last_subject == "dtr.social.signals.retrieved.v1"
+    assert js.last_payload["subject"] == js.last_subject
     assert js.last_payload["trace_id"]
     assert js.last_payload["event_id"]
     assert js.last_payload["causation_id"]

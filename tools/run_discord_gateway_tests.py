@@ -21,7 +21,7 @@ os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
 import pytest
 
 raise SystemExit(pytest.main([
-    "-c", os.devnull, "--noconftest", "-p", "pytest_asyncio.plugin", "-q",
+    "-c", os.devnull, "--noconftest", "-p", "no:cacheprovider", "-p", "pytest_asyncio.plugin", "-q",
     str(ROOT / "tests/unit/services/test_discord_gateway_service.py"),
     str(ROOT / "tests/unit/services/test_selector_service.py"),
     str(ROOT / "tests/unit/test_scoped_recall.py"),
