@@ -53,3 +53,16 @@ with actual NATS/HTTP/SQLite and prints measured synthetic latency/throughput.
 Activity and familiarity caches are bounded; old entries can be evicted.
 This is not an actual model or hardware benchmark. Database/event-stream
 retention is separate from process-local cache limits.
+
+
+### Model outages
+
+Lite enables `LLM_RESILIENCE=1` by default. HTTP calls have a 12-second
+application deadline; two failures temporarily open a two-second circuit.
+Context redelivery is delayed and stops retrying generation after at most
+three broker deliveries (or a permanent HTTP error). Addressed turns get
+an explicit availability notice if exhausted; unsolicited turns abstain.
+Set `LLM_RESILIENCE=0` to retain legacy behavior. Circuit state is not
+persistent; a new process starts closed. Persistent memory is separate
+from response delivery, and old pending gateway routes are not recovered
+across process restart. Use a stable database and dedicated durable broker.

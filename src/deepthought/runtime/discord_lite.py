@@ -42,6 +42,7 @@ async def lite_services(*, nats_url: str, endpoint: str, memory_path: str):
     if os.getenv("USE_DSPY","").lower() in {"1","true","yes","on"}:
         raise ValueError("Lite does not support DSPy")
     os.environ["LLM_BACKEND"] = "remote_http"
+    os.environ.setdefault("LLM_RESILIENCE", "1")
     path = configure_memory(memory_path)
     async with AsyncExitStack() as stack:
         nc = await nats.connect(nats_url, connect_timeout=2, max_reconnect_attempts=3)

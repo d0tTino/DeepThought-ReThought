@@ -43,9 +43,14 @@ class Client:
 async def main():
     url = os.environ["NATS_URL"]
     prompts = []
+    failures = {"remaining": 0, "calls": 0, "persistent": False}
     async def generate(request):
         payload = await request.json()
         prompts.append(payload["text"])
+        if failures["remaining"] or failures["persistent"]:
+            failures["remaining"] = max(0, failures["remaining"]-1)
+            failures["calls"] += 1
+            return web.Response(status=503)
         return web.json_response({"candidates":[{"text":"Received.","score":0.99,"avg_logprob":3.0}]})
     app = web.Application()
     app.router.add_post("/generate", generate)
@@ -58,6 +63,7 @@ async def main():
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory)/"memory.sqlite")
             os.environ["DISCORD_MEMORY_CONSOLIDATION"] = "1"
+            os.environ["LLM_RESILIENCE"] = "1"
             os.environ["DISCORD_MEMORY_RESET_ENABLED"] = "1"
             os.environ["DISCORD_COMMITMENTS_DB"] = str(Path(directory)/"tasks.sqlite")
             user = SimpleNamespace(id=5,name="alice",display_name="Alice",bot=False)
@@ -137,18 +143,56 @@ async def main():
                     finally:
                         await verify.close()
                     print(f"Lite persistence completion: {len(load_channels)*3} rows verified, extra_wait_ms={(time.monotonic()-drain_start)*1000:.1f}")
+                    # Actual HTTP 503s followed by recovery, then a persistent
+                    # outage and explicit fallback. Keep the original gateway route.
+                    failures["remaining"] = 2
+                    before = len(two.messages)
+                    assert await send(two,"My favorite fruit is mangosteen.",30001)
+                    assert failures["calls"]==2 and len(two.messages)==before+1
+                    assert two.messages[-1]=="Received."
+                    failures["persistent"]=True
+                    before=len(two.messages)
+                    assert await send(two,"Can you explain this?",30002)
+                    assert "currently unavailable" in two.messages[-1]
+                    assert len(two.messages)==before+1 and 1 <= failures["calls"]-2 <= 3
+                    failures["persistent"]=False
+                    await asyncio.sleep(2.1)
+                    assert await send(two,"Are you available now?",30003)
+                    assert two.messages[-1]=="Received."
+                    print(f"Lite outage recovery passed: failed_http_requests={failures['calls']}")
                 finally:
                     await gateway.stop()
             db=DBManager(path)
             try:
                 assert len(await db.recall_discord_episodes(channel_memory_key("123","5")))==1
-                assert len(await db.recall_discord_episodes(channel_memory_key("456","5")))==1
+                assert len(await db.recall_discord_episodes(channel_memory_key("456","5")))==4
                 assert await db.get_discord_preference(channel_memory_key("123","5"))=="concise"
                 for channel in load_channels:
                     rows = await db.recall_discord_episodes(channel_memory_key(str(channel.id),str(channel.recipient.id)))
                     assert len(rows)==3
             finally:
                 await db.close()
+            # Reopen actual services and gateway with the same broker and DB.
+            # Prior in-memory conversation windows are gone; only SQL recall
+            # can supply the previously reported fruit.
+            restarted=Channel(456,user)
+            async with lite_services(nats_url=url,endpoint=endpoint,memory_path=path):
+                gateway=DiscordGatewayService(nats_url=url,discord_client=Client(restarted),
+                    interaction_policy=HumanInteractionPolicy(min_delay_seconds=0,max_delay_seconds=0,max_typing_seconds=0),
+                    sleeper=lambda _: asyncio.sleep(0))
+                try:
+                    assert await gateway.start()
+                    assert await gateway.handle_discord_message(SimpleNamespace(
+                        content="What is my favorite fruit?",id=30004,author=user,channel=restarted,guild=None,attachments=[]))
+                    async def wait_restart():
+                        while not restarted.messages:
+                            await asyncio.sleep(.02)
+                    await asyncio.wait_for(wait_restart(),10)
+                    assert restarted.messages==["Received."]
+                    assert "mangosteen" in prompts[-1] and "[memory:" in prompts[-1]
+                    print("Lite restart: persisted scoped memory recalled by newly started services.")
+                finally:
+                    await gateway.stop()
     finally:
         await runner.cleanup()
     print("Lite real transport, scoped recall, isolation, preference and reset passed.")

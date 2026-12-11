@@ -711,3 +711,19 @@ capacity claim, and do not prove constant total process or database memory.
 Outage handling and restart durability require separate validation.
 
 One initial load run completed delivery before all memory rows were visible. The smoke now checks persistence independently with a bounded wait before shutdown and still verifies all rows after closing the runtime. This measures backlog completion, not a guarantee of graceful production shutdown or synchronous recall under burst load.
+
+## Checkpoint 40: model outage and restart recovery
+
+Opt-in LLM_RESILIENCE (default on in Lite) wraps HTTP generation in a
+12-second deadline, opens a two-second process-local circuit after two
+failed calls, and allows a probe after cooldown. Transient failures use
+JetStream delivery counts to delay redelivery with a maximum of three
+attempts; permanent HTTP 4xx except 408/429 do not retry. Exhausted
+addressed/DM/follow-up turns publish a deterministic availability notice;
+ambient or other unsolicited turns abstain. Existing full profile defaults
+off. Review calls use the same backend but are advisory. Test coverage
+includes finite delayed retry, empty output, timeout, circuit reopening,
+notice/abstention and permanent failure. Lite smoke injects HTTP 503s,
+restores the endpoint, then restarts all services and verifies persistent
+scoped recall. No durable circuit state, crash-exactly-once guarantees,
+broker restart, actual Discord network or live model behavior claims.

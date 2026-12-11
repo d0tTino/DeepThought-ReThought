@@ -30,6 +30,10 @@ def abstention_reason(
         return None
     if intent.get("explicit_silence") is True:
         return "explicit_boundary"
+    if intent.get("model_unavailable") is True and intent.get("participation_reason") not in (
+        "addressed", "direct_message", "active_followup"
+    ):
+        return "model_unavailable"
     if intent.get("participation_reason") != "opt_in_open_question":
         return None
     if not eligible:

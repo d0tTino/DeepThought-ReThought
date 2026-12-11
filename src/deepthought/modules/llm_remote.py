@@ -26,6 +26,7 @@ from ..pipeline.dspy_pipeline import build_qa_pipeline
 from ..services.inference_budget import choose as choose_inference_budget
 from ..services import answer_review, hypothesis_review
 from ..services.discourse_context import transcript
+from ..services.model_resilience import ModelUnavailable, ResilientBackend, retry_delay
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +355,8 @@ class RemoteLLM:
             if not endpoint_value:
                 raise ValueError("LLM endpoint must be set for remote_http backend")
             self._backend: ResponderBackend = HTTPResponderBackend(endpoint_value, self._session)
+            if os.getenv("LLM_RESILIENCE", "0") == "1":
+                self._backend = ResilientBackend(self._backend)
         elif requested_backend == "local_quantized":
             model_path = settings.llm_model_path or settings.model_path
             if not model_path:
@@ -732,21 +735,41 @@ class RemoteLLM:
                     recent_summary=recent_turn_summary, channel_id=channel_id, author_id=author_id,
                     conversation_window=data.get("conversation_window"),
                 )
-                if budget.candidates < self._num_candidates:
-                    try:
-                        candidates = await self._generate_candidates(prompt, candidate_count=budget.candidates)
-                    except NoValidCandidates:
-                        candidates = []
-                    if not any(candidate.safety_passed is True for candidate in candidates):
-                        # Retry only rejected/empty output, not network failures.
-                        candidates = await self._generate_candidates(prompt)
-                        budget_reason = "full_budget_recovery"
+                try:
+                    if budget.candidates < self._num_candidates:
+                        try:
+                            candidates = await self._generate_candidates(prompt, candidate_count=budget.candidates)
+                        except NoValidCandidates:
+                            candidates = []
+                        if not any(candidate.safety_passed is True for candidate in candidates):
+                            # Retry only rejected/empty output, not network failures.
+                            candidates = await self._generate_candidates(prompt)
+                            budget_reason = "full_budget_recovery"
+                        else:
+                            budget_reason = budget.reason
                     else:
+                        candidates = await self._generate_candidates(prompt)
                         budget_reason = budget.reason
-                else:
-                    candidates = await self._generate_candidates(prompt)
-                    budget_reason = budget.reason
+                except ModelUnavailable as error:
+                    delay = retry_delay(msg, error)
+                    if delay is not None:
+                        await msg.nak(delay=delay)
+                        logger.warning("Model unavailable; delayed context redelivery")
+                        return
+                    # An availability notice is not a generated answer. Do not
+                    # attach the user's evidence or review it as if it were one.
+                    conversation_intent = {**conversation_intent, "model_unavailable": True}
+                    reason = conversation_intent.get("participation_reason")
+                    candidates = [ResponseCandidate(
+                        text="My language model is currently unavailable. I couldn't generate an answer. Please try again shortly.",
+                        confidence=0.95, source=f"{self._source_name}:model_unavailable",
+                        safety_passed=True, source_metadata={"response_mode":"availability_notice"},
+                    )] if reason in ("addressed", "direct_message", "active_followup") else []
+                    budget_reason = "backend_unavailable"
                 for candidate in candidates:
+                    if conversation_intent.get("model_unavailable") is True:
+                        candidate.source_metadata["inference_budget"] = budget_reason
+                        continue
                     candidate.source_metadata = self._merge_evidence_metadata(
                         candidate.source_metadata,
                         text=candidate.text,
@@ -759,7 +782,8 @@ class RemoteLLM:
                     confidence=data.get("confidence") if isinstance(data.get("confidence"), dict) else {},
                     multimodal=multimodal_interpretations, prompt=prompt,
                 )
-                review_backend = not self._use_dspy and self._backend_name == "remote_http"
+                review_backend = (not self._use_dspy and self._backend_name == "remote_http"
+                                  and not conversation_intent.get("model_unavailable"))
                 if hypothesis_review.eligible(
                     enabled=getattr(self, "_hypothesis_review_enabled", False) and review_backend,
                     **review_context,
