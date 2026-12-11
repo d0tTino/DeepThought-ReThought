@@ -21,8 +21,13 @@ from ..eda.events import ContextAssembledPayload, EventSubjects, ResponseCandida
 from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
 from ..pipeline.dspy_pipeline import build_qa_pipeline
+from ..services.inference_budget import choose as choose_inference_budget
 
 logger = logging.getLogger(__name__)
+
+
+class NoValidCandidates(ValueError):
+    """A successful backend response contained no usable text."""
 
 
 class ResponderBackend(Protocol):
@@ -304,6 +309,7 @@ class RemoteLLM:
 
         settings = get_settings()
         self._num_candidates = max(1, int(os.getenv("LLM_NUM_CANDIDATES", "3")))
+        self._adaptive_candidates = os.getenv("LLM_ADAPTIVE_CANDIDATES", "0") == "1"
         self._source_name = os.getenv("LLM_SOURCE_NAME", "remote_llm")
 
         use_dspy = os.getenv("USE_DSPY", "")
@@ -450,7 +456,8 @@ class RemoteLLM:
         }
         return merged
 
-    async def _generate_candidates(self, prompt: str) -> list[ResponseCandidate]:
+    async def _generate_candidates(self, prompt: str, *, candidate_count: int | None = None) -> list[ResponseCandidate]:
+        count = self._num_candidates if candidate_count is None else max(1, min(self._num_candidates, candidate_count))
         if self._use_dspy and self._qa_pipeline is not None:
             result = self._qa_pipeline(prompt)
             if not isinstance(result, str):
@@ -477,9 +484,9 @@ class RemoteLLM:
                 )
             ]
 
-        materialized = await self._backend.generate_candidates(prompt, self._num_candidates)
+        materialized = await self._backend.generate_candidates(prompt, count)
         candidates: list[ResponseCandidate] = []
-        for item in materialized[: self._num_candidates]:
+        for item in materialized[:count]:
             text = item.get("text")
             if not isinstance(text, str) or not text.strip():
                 continue
@@ -507,7 +514,9 @@ class RemoteLLM:
             )
 
         if not candidates:
-            raise ValueError("Generate response did not include valid candidates")
+            raise NoValidCandidates("Generate response did not include valid candidates")
+        for candidate in candidates:
+            candidate.source_metadata["calibration_metadata"]["candidate_count"] = count
         return candidates
 
     async def _generate(self, prompt: str) -> str:
@@ -632,13 +641,35 @@ class RemoteLLM:
                     )
                 ]
             else:
-                candidates = await self._generate_candidates(prompt)
+                budget = choose_inference_budget(
+                    enabled=self._adaptive_candidates and not self._use_dspy,
+                    configured=self._num_candidates, text=user_input,
+                    social=social_signals, confidence=data.get("confidence") if isinstance(data.get("confidence"), dict) else {},
+                    facts=facts, evidence=evidence, multimodal=multimodal_interpretations,
+                    recent_summary=recent_turn_summary, channel_id=channel_id, author_id=author_id,
+                    conversation_window=data.get("conversation_window"),
+                )
+                if budget.candidates < self._num_candidates:
+                    try:
+                        candidates = await self._generate_candidates(prompt, candidate_count=budget.candidates)
+                    except NoValidCandidates:
+                        candidates = []
+                    if not any(candidate.safety_passed is True for candidate in candidates):
+                        # Retry only rejected/empty output, not network failures.
+                        candidates = await self._generate_candidates(prompt)
+                        budget_reason = "full_budget_recovery"
+                    else:
+                        budget_reason = budget.reason
+                else:
+                    candidates = await self._generate_candidates(prompt)
+                    budget_reason = budget.reason
                 for candidate in candidates:
                     candidate.source_metadata = self._merge_evidence_metadata(
                         candidate.source_metadata,
                         evidence=evidence,
                         cite_or_ask_required=cite_or_ask_required,
                     )
+                    candidate.source_metadata["inference_budget"] = budget_reason
             payload = ResponseCandidatesPayload(
                 candidates=candidates,
                 input_id=input_id,

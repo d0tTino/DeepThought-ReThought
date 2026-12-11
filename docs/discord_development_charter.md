@@ -519,3 +519,20 @@ admission, unchanged attachment/risk/legacy paths, preference continuity,
 and concurrency. This is event-count improvement, not a measured end-to-end
 latency or inference-cost claim. Publication recovery, integration and
 actual model quality remain separate work.
+
+
+## Checkpoint 29: adaptive candidate-sampling budget
+
+LLM_ADAPTIVE_CANDIDATES=1 enables a deliberately narrow optimization:
+standalone exact greetings and acknowledgments on the canonical Discord
+text-only fast-chat path request one candidate instead of the configured
+count. Context, evidence, detailed style, ambiguous text, attachments,
+ambient participation and all substantive requests retain the full budget.
+DSPy is unchanged. A reduced batch with no usable text or no safety-passing
+candidate retries once at the configured count; transport failures retain
+normal NATS redelivery rather than invoking another request immediately.
+Candidate metadata records the actual requested count and budget reason.
+This is candidate sampling, not model reasoning effort or token limits;
+the backend may ignore n. No quality/latency improvement is claimed without
+a live benchmark. Defaults off pending deployment evaluation. Hosted tests
+load actual RemoteLLM with a fake backend and publisher.
