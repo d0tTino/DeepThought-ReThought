@@ -693,3 +693,19 @@ attachment interpretation and legacy global learning are not supported.
 CI exercises normal package imports, actual service constructors and startup,
 real JetStream/HTTP, scoped recall, channel isolation, style and reset using
 synthetic Discord/model interfaces. See docs/discord_lite.md.
+
+## Checkpoint 39: operational endurance baseline
+
+Bound gateway activity to 1024 channels and 256 timestamps per channel,
+familiarity to 4096 channel/user pairs (saturating at the policy's eight-turn
+maximum), and cooldown deadlines to 8192 keys. Use LRU eviction and discard
+expired timestamps/deadlines on access; active cooldown keys may be evicted
+under extreme churn, so this is not a global rate limiter. Tests exercise
+20,000 distinct channels and 10,000 repeated activity events plus LRU and
+expiry behavior. The real Lite smoke adds 48 interleaved turns across 16
+private channels, asserts delivery counts, no cross-scope markers and
+persistent episode counts, and reports elapsed time, throughput, median
+and p95 observed latency. These synthetic short-run measurements exclude
+actual inference, real Discord network and typing delays, are not a hardware
+capacity claim, and do not prove constant total process or database memory.
+Outage handling and restart durability require separate validation.

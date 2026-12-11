@@ -36,6 +36,18 @@ from .policy_engine import VersionedPolicyEngine
 
 logger = logging.getLogger(__name__)
 
+MAX_ACTIVITY_CHANNELS = 1024
+MAX_ACTIVITY_EVENTS = 256
+MAX_FAMILIARITY_SCOPES = 4096
+MAX_COOLDOWN_KEYS = 8192
+
+
+def _remember_bounded(mapping: OrderedDict, key: Any, value: Any, limit: int) -> None:
+    mapping[key] = value
+    mapping.move_to_end(key)
+    while len(mapping) > limit:
+        mapping.popitem(last=False)
+
 
 class _MessageReferenceLike(Protocol):
     message_id: int | None
@@ -208,9 +220,9 @@ class DiscordGatewayService(BaseService):
         self._delivery_inflight: set[str] = set()
         self._clock = clock
         self._sleep = sleeper
-        self._recent_channel_activity: dict[str, list[float]] = {}
-        self._familiarity_counts: dict[tuple[str, str], int] = {}
-        self._cooldown_until: dict[str, float] = {}
+        self._recent_channel_activity: OrderedDict[str, deque[float]] = OrderedDict()
+        self._familiarity_counts: OrderedDict[tuple[str, str], int] = OrderedDict()
+        self._cooldown_until: OrderedDict[str, float] = OrderedDict()
         self._policy_engine = VersionedPolicyEngine()
         self._conversation_state = _ConversationStateStore()
         self.add_subscription(
@@ -322,25 +334,42 @@ class DiscordGatewayService(BaseService):
     def _record_inbound_activity(self, *, channel_id: str | None, author_id: str | None) -> None:
         now = self._clock()
         if channel_id:
-            window = [ts for ts in self._recent_channel_activity.get(channel_id, []) if now - ts <= 60.0]
+            window = self._recent_channel_activity.get(channel_id)
+            if window is None:
+                window = deque(maxlen=MAX_ACTIVITY_EVENTS)
+            while window and now - window[0] > 60.0:
+                window.popleft()
             window.append(now)
-            self._recent_channel_activity[channel_id] = window
+            _remember_bounded(self._recent_channel_activity, channel_id, window, MAX_ACTIVITY_CHANNELS)
             if author_id:
                 key = (channel_id, author_id)
-                self._familiarity_counts[key] = self._familiarity_counts.get(key, 0) + 1
+                # Familiarity is saturated at eight turns by the policy.
+                _remember_bounded(self._familiarity_counts, key,
+                                  min(8, self._familiarity_counts.get(key, 0) + 1), MAX_FAMILIARITY_SCOPES)
 
     def _estimate_channel_pace(self, channel_id: str | None) -> float:
         if not channel_id:
             return 0.0
         now = self._clock()
-        active = [ts for ts in self._recent_channel_activity.get(channel_id, []) if now - ts <= 60.0]
-        self._recent_channel_activity[channel_id] = active
+        active = self._recent_channel_activity.get(channel_id)
+        if active is None:
+            return 0.0
+        while active and now - active[0] > 60.0:
+            active.popleft()
+        if not active:
+            self._recent_channel_activity.pop(channel_id, None)
+            return 0.0
+        self._recent_channel_activity.move_to_end(channel_id)
+        # Saturation is well above the policy\'s ambient limit and pace clamp.
         return float(len(active))
 
     def _estimate_familiarity(self, channel_id: str | None, author_id: str | None) -> float:
         if not channel_id or not author_id:
             return 0.0
-        count = self._familiarity_counts.get((channel_id, author_id), 0)
+        key = (channel_id, author_id)
+        count = self._familiarity_counts.get(key, 0)
+        if count:
+            self._familiarity_counts.move_to_end(key)
         return min(count / 8.0, 1.0)
 
     @property
@@ -816,7 +845,14 @@ class DiscordGatewayService(BaseService):
         keys = [f"channel:{channel_id}"]
         if author_id:
             keys.append(f"user:{author_id}")
-        wait = max([self._cooldown_until.get(key, 0.0) - now for key in keys], default=0.0)
+        wait = 0.0
+        for key in keys:
+            deadline = self._cooldown_until.get(key, 0.0)
+            if deadline <= now:
+                self._cooldown_until.pop(key, None)
+            else:
+                self._cooldown_until.move_to_end(key)
+                wait = max(wait, deadline - now)
         if wait > 0:
             await self._sleep(wait)
         return keys
@@ -824,7 +860,7 @@ class DiscordGatewayService(BaseService):
     def _set_cooldown(self, keys: list[str], cooldown_seconds: float) -> None:
         until = self._clock() + cooldown_seconds
         for key in keys:
-            self._cooldown_until[key] = until
+            _remember_bounded(self._cooldown_until, key, until, MAX_COOLDOWN_KEYS)
 
     @staticmethod
     def _parse_snowflake(value: str | None, *, label: str) -> int | None:

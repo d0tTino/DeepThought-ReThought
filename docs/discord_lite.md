@@ -45,3 +45,11 @@ No shared graph/vector retrieval, legacy global learning, full social or
 perception providers, local model loading, training or DSPy. No live
 model quality or hardware performance claims. Use one Lite process per
 dedicated broker. Real Discord authentication is not part of CI.
+
+### Operational validation
+
+The hosted Lite smoke includes 48 turns over 16 simulated Discord channels
+with actual NATS/HTTP/SQLite and prints measured synthetic latency/throughput.
+Activity and familiarity caches are bounded; old entries can be evicted.
+This is not an actual model or hardware benchmark. Database/event-stream
+retention is separate from process-local cache limits.

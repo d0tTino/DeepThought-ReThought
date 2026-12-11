@@ -2,6 +2,8 @@
 import asyncio
 import os
 import tempfile
+import statistics
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,9 +62,11 @@ async def main():
             os.environ["DISCORD_COMMITMENTS_DB"] = str(Path(directory)/"tasks.sqlite")
             user = SimpleNamespace(id=5,name="alice",display_name="Alice",bot=False)
             one,two = Channel(123,user),Channel(456,user)
+            # Separate channels from the two isolation/reset fixtures.
+            load_channels = [Channel(1000+i, SimpleNamespace(id=2000+i,name=f"user{i}",display_name=f"User{i}",bot=False)) for i in range(16)]
             async with lite_services(nats_url=url,endpoint=endpoint,memory_path=path):
                 gateway = DiscordGatewayService(
-                    nats_url=url,discord_client=Client(one,two),
+                    nats_url=url,discord_client=Client(one,two,*load_channels),
                     interaction_policy=HumanInteractionPolicy(min_delay_seconds=0,max_delay_seconds=0,max_typing_seconds=0),
                     sleeper=lambda _: asyncio.sleep(0))
                 try:
@@ -70,7 +74,7 @@ async def main():
                     async def send(channel, text, mid):
                         count=len(channel.messages)
                         result=await gateway.handle_discord_message(SimpleNamespace(
-                            content=text,id=mid,author=user,channel=channel,guild=None,attachments=[]))
+                            content=text,id=mid,author=channel.recipient,channel=channel,guild=None,attachments=[]))
                         async def wait():
                             while len(channel.messages)==count:
                                 await asyncio.sleep(.02)
@@ -89,6 +93,27 @@ async def main():
                     assert "Removed" in one.messages[-1]
                     assert await send(one,"What is my favorite drink?",107)
                     assert "hibiscus" not in prompts[-1]
+                    # Three interleaved waves through actual JetStream, HTTP and SQLite.
+                    # One outstanding request per channel, distinct marker per scope.
+                    durations = []
+                    started = time.monotonic()
+                    for wave in range(3):
+                        async def load_one(i, channel):
+                            begin = time.monotonic()
+                            result = await send(channel, f"Load marker SCOPE_{i:03d}_TOKEN round {wave}", 20000+wave*16+i)
+                            assert result
+                            durations.append(time.monotonic()-begin)
+                        await asyncio.gather(*(load_one(i,c) for i,c in enumerate(load_channels)))
+                    elapsed = time.monotonic()-started
+                    assert len(durations)==48
+                    assert all(len(c.messages)==3 for c in load_channels)
+                    load_prompts=prompts[-48:]
+                    for prompt in load_prompts:
+                        markers=[i for i in range(16) if f"SCOPE_{i:03d}_TOKEN" in prompt]
+                        assert len(markers)==1, markers
+                    ordered=sorted(durations)
+                    p95=ordered[max(0, int(len(ordered)*.95+.999)-1)]
+                    print(f"Lite load: turns={len(durations)} channels={len(load_channels)} elapsed_s={elapsed:.3f} throughput_tps={len(durations)/elapsed:.2f} p50_ms={statistics.median(durations)*1000:.1f} p95_ms={p95*1000:.1f}")
                 finally:
                     await gateway.stop()
             db=DBManager(path)
@@ -96,6 +121,9 @@ async def main():
                 assert len(await db.recall_discord_episodes(channel_memory_key("123","5")))==1
                 assert len(await db.recall_discord_episodes(channel_memory_key("456","5")))==1
                 assert await db.get_discord_preference(channel_memory_key("123","5"))=="concise"
+                for channel in load_channels:
+                    rows = await db.recall_discord_episodes(channel_memory_key(str(channel.id),str(channel.recipient.id)))
+                    assert len(rows)==3
             finally:
                 await db.close()
     finally:

@@ -826,3 +826,48 @@ def test_memory_reset_clears_dm_context_and_pending_routes(monkeypatch, tmp_path
     assert len(service._publisher.published) == 1
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM discord_memory_episodes").fetchone()[0] == 0
+
+
+def test_long_lived_gateway_activity_is_bounded_and_familiarity_saturates(monkeypatch):
+    from deepthought.services.discord_gateway_service import (
+        MAX_ACTIVITY_CHANNELS, MAX_ACTIVITY_EVENTS, MAX_FAMILIARITY_SCOPES, MAX_COOLDOWN_KEYS,
+    )
+    service, clock, _ = build_service(monkeypatch)
+    for i in range(20000):
+        channel, author = str(i+1), str(i+100001)
+        service._record_inbound_activity(channel_id=channel, author_id=author)
+        service._set_cooldown([f"channel:{channel}", f"user:{author}"], 3.0)
+    assert len(service._recent_channel_activity) == MAX_ACTIVITY_CHANNELS
+    assert len(service._familiarity_counts) == MAX_FAMILIARITY_SCOPES
+    assert len(service._cooldown_until) == MAX_COOLDOWN_KEYS
+    assert service._estimate_channel_pace("1") == 0
+    assert service._estimate_familiarity("1", "100001") == 0
+    for _ in range(10000):
+        service._record_inbound_activity(channel_id="hot", author_id="alice")
+    assert len(service._recent_channel_activity["hot"]) == MAX_ACTIVITY_EVENTS
+    assert service._estimate_channel_pace("hot") == MAX_ACTIVITY_EVENTS
+    assert service._familiarity_counts[("hot", "alice")] == 8
+    assert service._estimate_familiarity("hot", "alice") == 1
+    clock.now += 61
+    assert service._estimate_channel_pace("hot") == 0
+    assert "hot" not in service._recent_channel_activity
+    run(service._wait_for_cooldown("20000", "120000"))
+    assert "channel:20000" not in service._cooldown_until
+    assert "user:120000" not in service._cooldown_until
+
+
+def test_activity_bound_preserves_recent_channel_pace_and_lru(monkeypatch):
+    from deepthought.services.discord_gateway_service import MAX_ACTIVITY_CHANNELS
+    service, clock, _ = build_service(monkeypatch)
+    service._record_inbound_activity(channel_id="keep", author_id="alice")
+    for i in range(MAX_ACTIVITY_CHANNELS-1):
+        service._record_inbound_activity(channel_id=str(i), author_id="alice")
+    assert service._estimate_channel_pace("keep") == 1
+    service._record_inbound_activity(channel_id="new", author_id="alice")
+    assert "keep" in service._recent_channel_activity
+    assert "0" not in service._recent_channel_activity
+    clock.now += 59
+    service._record_inbound_activity(channel_id="keep", author_id="alice")
+    assert service._estimate_channel_pace("keep") == 2
+    clock.now += 2
+    assert service._estimate_channel_pace("keep") == 1
