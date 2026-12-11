@@ -393,3 +393,19 @@ gateway test runner loads real service, EDA and SQLite code, bypassing only
 the heavyweight root package initializer and using mocked Discord/NATS
 transports; this does not establish live transport or full package startup.
 The existing self-hosted full CI remains required for production readiness.
+
+
+## Checkpoint 22: selector publication reliability
+
+Candidate messages now remain unacknowledged until the ranked result is
+published. Publication failure requests redelivery for the accepted batch;
+telemetry failure is best-effort and does not invalidate a published result.
+Shutdown releases pending, unpublished candidates. Input-less batches and
+conflicting identities cannot join a shared aggregation; memory budgets
+limit pending inputs, candidates and accepted messages. A bounded in-process
+completed-input cache suppresses late duplicate results. The hosted suite
+now runs real selector tests in addition to gateway tests, including injected
+publication failures, acknowledgement timing, conflicting identity and
+shutdown. This is not durable exactly-once selection: a crash after publishing
+but before acknowledgement can still replay a result, and in-flight
+aggregation is not persisted. Gateway route checks remain the final boundary.

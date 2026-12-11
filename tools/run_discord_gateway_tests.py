@@ -1,4 +1,4 @@
-"""Run the real gateway unit tests without heavyweight ML package startup.
+"""Run the real gateway and selector unit tests without heavyweight ML package startup.
 
 Only the root package initializer is bypassed; services, EDA contracts,
 NATS types and commitment modules are imported from their real sources.
@@ -19,4 +19,5 @@ import pytest
 raise SystemExit(pytest.main([
     "-c", os.devnull, "--noconftest", "-q",
     str(ROOT / "tests/unit/services/test_discord_gateway_service.py"),
+    str(ROOT / "tests/unit/services/test_selector_service.py"),
 ]))
