@@ -32,6 +32,15 @@ logger = logging.getLogger(__name__)
 # NATS server URL (can be overridden via environment variable)
 NATS_URL = os.getenv("NATS_URL", "nats://localhost:4222")
 
+# Non-overlapping namespaces: the dedicated PERCEPTION stream owns dtr.perception.>.
+# Keep these prefixes in sync with the subject registry and auxiliary publishers.
+GENERAL_SUBJECTS = [
+    f"dtr.{namespace}.>" for namespace in (
+        "input", "memory", "social", "context", "response", "llm", "feedback",
+        "chat", "scheduler", "codegen", "plan", "bdi", "telemetry", "training",
+    )
+] + ["dtr.warning", "dtr.warning.>"]
+
 # Durable consumers for the PERCEPTION stream
 PERCEPTION_CONSUMERS = [
     "memory-perception-consumer",
@@ -108,7 +117,7 @@ def _build_perception_stream_config() -> StreamConfig:
     if max_bytes is not None:
         config_kwargs["max_bytes"] = max_bytes
     if max_age_seconds is not None:
-        config_kwargs["max_age"] = max_age_seconds * 1_000_000_000
+        config_kwargs["max_age"] = max_age_seconds  # nats-py accepts seconds
 
     return StreamConfig(**config_kwargs)
 
@@ -180,7 +189,7 @@ async def setup_jetstream() -> None:
         # Define stream for DeepThought events
         stream_config = StreamConfig(
             name="deepthought_events",
-            subjects=["dtr.>"],  # All DeepThought subjects
+            subjects=GENERAL_SUBJECTS,  # Excludes the dedicated perception namespace
             retention=RetentionPolicy.LIMITS,
             storage=StorageType.MEMORY,
             max_msgs_per_subject=10000,

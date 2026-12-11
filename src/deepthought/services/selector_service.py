@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import asyncio
+import math
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -23,6 +25,7 @@ from ..eda.publisher import Publisher, publish_enveloped
 from ..eda.subscriber import Subscriber
 from . import moderation
 from .policy_engine import VersionedPolicyEngine
+from .contribution_policy import abstention_reason
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,8 @@ class _AggregationState:
     adaptation_state: dict = field(default_factory=dict)
     opened_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     flush_task: asyncio.Task[None] | None = None
+    messages: list[Msg] = field(default_factory=list)
+    event_ids: set[str] = field(default_factory=set)
 
 
 class SelectorService:
@@ -75,6 +80,8 @@ class SelectorService:
         self._repetition_penalty = repetition_penalty or self._default_repetition_penalty
         self._pending_by_input: dict[str, _AggregationState] = {}
         self._aggregation_lock = asyncio.Lock()
+        self._completed: OrderedDict[str, None] = OrderedDict()
+        self._flushing: set[str] = set()
         self._context_degradation_weight = 0.25
         self._policy_fit_weight = 0.2
         self._history_affinity_weight = 0.15
@@ -363,7 +370,26 @@ class SelectorService:
             final_source = "selector_fallback"
             selected_policy_artifacts = []
 
+        selected_diag = next(
+            (item for item in diagnostics if ranked_candidates
+             and item.get("text") == ranked_candidates[0].text
+             and item.get("source") == ranked_candidates[0].source
+             and not item.get("rejection_reasons")), {},
+        )
+        abstain = abstention_reason(
+            state.social_intent_hints, eligible=bool(ranked_candidates),
+            score=final_confidence,
+            unsupported_evidence=float(selected_diag.get("factor_scores", {}).get("unsupported_evidence_penalty", 0.0)),
+        )
+        if abstain:
+            final_response = ""
+            final_source = "selector_abstain"
+            fallback_reason = abstain
+            final_confidence = 0.0
+            selected_policy_artifacts = []
         ranked_payload = ResponseRankedPayload(
+            disposition="abstain" if abstain else "respond",
+            abstention_reason=abstain,
             final_response=final_response,
             input_id=state.input_id,
             user_id=state.author_id or state.user_id,
@@ -373,7 +399,7 @@ class SelectorService:
             confidence=final_confidence,
             source=final_source,
             interaction_policy={**(state.interaction_policy or {}), "policy_version": self._policy_engine.VERSION},
-            candidates=ranked_candidates,
+            candidates=[] if abstain else ranked_candidates,
         )
         envelope = EventEnvelope.build(
             subject=EventSubjects.RESPONSE_RANKED,
@@ -394,122 +420,193 @@ class SelectorService:
             "chosen_source": final_source,
             "selected_confidence": final_confidence,
             "fallback_reason": fallback_reason,
-            "chosen_policy_artifacts": selected_policy_artifacts,
+            "disposition": ranked_payload.disposition,
+            "chosen_policy_artifact_count": len(selected_policy_artifacts),
             "policy_version": self._policy_engine.VERSION,
             "window_seconds": self._window_seconds,
             "candidate_count": len(state.candidates),
-            "context_confidence": state.context_confidence,
-            "social_intent_hints": state.social_intent_hints,
-            "user_history_affinity": state.user_history_affinity,
-            "adaptation_state": state.adaptation_state,
             "weights": {
                 "context_degradation": self._context_degradation_weight,
                 "policy_fit": self._policy_fit_weight,
                 "history_affinity": self._history_affinity_weight,
                 "unsupported_evidence": self._unsupported_evidence_weight,
             },
-            "diagnostics": diagnostics,
+            "diagnostics": [self._diagnostic_metrics(item) for item in diagnostics],
         }
-        await publish_enveloped(
-            self._publisher,
-            subject="dtr.telemetry.selector_ranking.v1",
-            payload=telemetry_payload,
-            producer=self.__class__.__name__,
-            trace_id=trace_id,
-            causation_id=causation_id,
-            use_jetstream=True,
-            timeout=10.0,
-        )
+        try:
+            await publish_enveloped(
+                self._publisher,
+                subject="dtr.telemetry.selector_ranking.v1",
+                payload=telemetry_payload,
+                producer=self.__class__.__name__,
+                trace_id=trace_id,
+                causation_id=causation_id,
+                use_jetstream=True,
+                timeout=10.0,
+            )
+        except Exception:
+            # A diagnostic publication failure must not replay a ranked result.
+            logger.warning("Selector telemetry publication failed", exc_info=True)
+
+
+    @staticmethod
+    def _diagnostic_metrics(item: dict) -> dict:
+        """Expose numeric ranking measurements, never raw text or profile data."""
+        metrics = {}
+        for key in ("confidence", "normalized_confidence", "score"):
+            value = item.get(key)
+            if type(value) in (int, float) and math.isfinite(value):
+                metrics[key] = value
+        metrics["source"] = item.get("source")
+        metrics["rejection_reasons"] = item.get("rejection_reasons", [])
+        metrics["factor_scores"] = {
+            key: value for key, value in item.get("factor_scores", {}).items()
+            if type(value) in (int, float) and math.isfinite(value)
+        }
+        metrics["policy_artifact_count"] = len(item.get("policy_artifacts", []))
+        return metrics
+
+    @staticmethod
+    async def _settle(messages: list[Msg], *, success: bool) -> None:
+        for message in messages:
+            try:
+                if success:
+                    await message.ack()
+                else:
+                    await message.nak()
+            except Exception:
+                logger.warning("Could not settle selector candidate message", exc_info=True)
 
     async def _flush_input_id(self, input_id: str, trace_id: str | None = None, causation_id: str | None = None) -> None:
         async with self._aggregation_lock:
             state = self._pending_by_input.pop(input_id, None)
-        if state is None:
-            return
-        await self._publish_selection(state, trace_id=trace_id, causation_id=causation_id)
+            if state is None:
+                return
+            self._flushing.add(input_id)
+        success = False
+        try:
+            await self._publish_selection(state, trace_id=trace_id, causation_id=causation_id)
+            success = True
+        except Exception:
+            logger.exception("Ranked result publication failed; requesting candidate redelivery")
+        finally:
+            async with self._aggregation_lock:
+                self._flushing.discard(input_id)
+                if success:
+                    self._completed[input_id] = None
+                    self._completed.move_to_end(input_id)
+                    while len(self._completed) > 4096:
+                        self._completed.popitem(last=False)
+            await self._settle(state.messages, success=success)
 
     async def _schedule_flush(self, input_id: str, trace_id: str | None = None, causation_id: str | None = None) -> None:
         await asyncio.sleep(self._window_seconds)
         await self._flush_input_id(input_id, trace_id=trace_id, causation_id=causation_id)
 
     async def _handle_candidates_event(self, msg: Msg) -> None:
+        queued = False
         try:
             data = json.loads(msg.data.decode())
             if not isinstance(data, dict):
                 raise ValueError("ResponseCandidates payload must be a dict")
             decoded_payload, envelope_meta = decode_payload_or_envelope(EventSubjects.RESPONSE_CANDIDATES, data)
             payload = ResponseCandidatesPayload.from_dict(decoded_payload)
-            trace_id = envelope_meta.get("trace_id") if isinstance(envelope_meta.get("trace_id"), str) else None
-            causation_id = envelope_meta.get("event_id") if isinstance(envelope_meta.get("event_id"), str) else None
-            input_id = payload.input_id or "global"
+            trace_id = envelope_meta.get("trace_id")
+            event_id = envelope_meta.get("event_id")
+            input_id = payload.input_id
+            if not input_id:
+                # Never aggregate unrelated conversations under a shared global key.
+                logger.warning("Discarding uncorrelated response candidates")
+                await msg.ack()
+                return
 
+            settle = None
+            flush_now = False
             async with self._aggregation_lock:
                 state = self._pending_by_input.get(input_id)
-                if state is None:
-                    state = _AggregationState(
-                        input_id=input_id,
-                        user_id=payload.user_id,
-                        author_id=payload.author_id,
-                        channel_id=payload.channel_id,
-                        interaction_policy=payload.interaction_policy,
-                        context_confidence=payload.context_confidence or {},
-                        social_intent_hints=payload.social_intent_hints or {},
-                        user_history_affinity=payload.user_history_affinity or {},
-                        adaptation_state=payload.adaptation_state or {},
-                    )
-                    self._pending_by_input[input_id] = state
-
-                state.candidates.extend(payload.candidates)
-                state.user_id = state.user_id or payload.user_id
-                state.author_id = state.author_id or payload.author_id
-                state.channel_id = state.channel_id or payload.channel_id
-                state.interaction_policy = state.interaction_policy or payload.interaction_policy
-                state.context_confidence = state.context_confidence or (payload.context_confidence or {})
-                state.social_intent_hints = state.social_intent_hints or (payload.social_intent_hints or {})
-                state.user_history_affinity = state.user_history_affinity or (payload.user_history_affinity or {})
-                state.adaptation_state = state.adaptation_state or (payload.adaptation_state or {})
-
-                ranked_candidates, diagnostics = self._rank_candidates(
-                    state.candidates,
-                    interaction_policy={**(state.interaction_policy or {}), "policy_version": self._policy_engine.VERSION},
-                    context_confidence=state.context_confidence,
-                    social_intent_hints=state.social_intent_hints,
-                    user_history_affinity=state.user_history_affinity,
-                    adaptation_state=state.adaptation_state,
-                )
-                top_score = diagnostics[0]["score"] if diagnostics else 0.0
-                early_exit = bool(ranked_candidates) and top_score >= self._early_exit_confidence
-                if early_exit:
-                    if state.flush_task and not state.flush_task.done():
-                        state.flush_task.cancel()
-                    flush_now = True
+                if input_id in self._completed:
+                    settle = True
+                elif input_id in self._flushing:
+                    settle = False
+                elif state is None and len(self._pending_by_input) >= 1024:
+                    settle = False
+                elif state is not None and any(
+                    old is not None and new is not None and old != new
+                    for old, new in ((state.user_id, payload.user_id),
+                                     (state.author_id, payload.author_id),
+                                     (state.channel_id, payload.channel_id))
+                ):
+                    logger.warning("Discarding candidate batch with conflicting identity")
+                    settle = True
+                elif len(payload.candidates) > 64 or (state is not None and (
+                    len(state.messages) >= 32 or len(state.candidates) + len(payload.candidates) > 64
+                )):
+                    logger.warning("Discarding candidate batch exceeding aggregation budget")
+                    settle = True
                 else:
-                    flush_now = False
+                    if state is None:
+                        state = _AggregationState(
+                            input_id=input_id,
+                            user_id=payload.user_id,
+                            author_id=payload.author_id,
+                            channel_id=payload.channel_id,
+                            interaction_policy=payload.interaction_policy,
+                            context_confidence=payload.context_confidence or {},
+                            social_intent_hints=payload.social_intent_hints or {},
+                            user_history_affinity=payload.user_history_affinity or {},
+                            adaptation_state=payload.adaptation_state or {},
+                        )
+                        self._pending_by_input[input_id] = state
+                    state.messages.append(msg)
+                    queued = True
+                    if event_id is None or event_id not in state.event_ids:
+                        if event_id is not None:
+                            state.event_ids.add(event_id)
+                        state.candidates.extend(payload.candidates)
+                        state.user_id = state.user_id or payload.user_id
+                        state.author_id = state.author_id or payload.author_id
+                        state.channel_id = state.channel_id or payload.channel_id
+                        state.interaction_policy = state.interaction_policy or payload.interaction_policy
+                        state.context_confidence = state.context_confidence or (payload.context_confidence or {})
+                        state.social_intent_hints = state.social_intent_hints or (payload.social_intent_hints or {})
+                        state.user_history_affinity = state.user_history_affinity or (payload.user_history_affinity or {})
+                        state.adaptation_state = state.adaptation_state or (payload.adaptation_state or {})
+                    # Always install a timer before attempting early ranking. If
+                    # ranking fails, the flush settles all accepted messages.
                     if state.flush_task is None or state.flush_task.done():
-                        state.flush_task = asyncio.create_task(self._schedule_flush(input_id, trace_id=trace_id, causation_id=causation_id))
+                        state.flush_task = asyncio.create_task(self._schedule_flush(
+                            input_id, trace_id=trace_id, causation_id=event_id))
+                    ranked_candidates, diagnostics = self._rank_candidates(
+                        state.candidates,
+                        interaction_policy={**(state.interaction_policy or {}), "policy_version": self._policy_engine.VERSION},
+                        context_confidence=state.context_confidence,
+                        social_intent_hints=state.social_intent_hints,
+                        user_history_affinity=state.user_history_affinity,
+                        adaptation_state=state.adaptation_state,
+                    )
+                    top_score = diagnostics[0]["score"] if diagnostics else 0.0
+                    flush_now = bool(ranked_candidates) and top_score >= self._early_exit_confidence
+                    if flush_now:
+                        state.flush_task.cancel()
 
-            await msg.ack()
-            if flush_now:
-                await self._flush_input_id(input_id, trace_id=trace_id, causation_id=causation_id)
-        except (json.JSONDecodeError, ValueError):
-            logger.error("Invalid response candidates payload", exc_info=True)
-            if hasattr(msg, "nak") and callable(msg.nak):
-                await msg.nak()
-            elif hasattr(msg, "ack") and callable(msg.ack):
-                await msg.ack()
+            if settle is not None:
+                await self._settle([msg], success=settle)
+            elif flush_now:
+                await self._flush_input_id(input_id, trace_id=trace_id, causation_id=event_id)
         except Exception:
-            logger.error("SelectorService failed to process candidates", exc_info=True)
-            if hasattr(msg, "nak") and callable(msg.nak):
-                await msg.nak()
+            logger.exception("SelectorService failed to process candidates")
+            if not queued:
+                await self._settle([msg], success=False)
 
     async def start(self, durable_name: str = "selector_service") -> bool:
         try:
-            await self._subscriber.subscribe(
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.RESPONSE_CANDIDATES,
                 handler=self._handle_candidates_event,
                 use_jetstream=True,
                 durable=durable_name,
-            )
+            ):
+                return False
             return True
         except nats.errors.Error:
             logger.error("SelectorService failed to subscribe", exc_info=True)
@@ -517,8 +614,13 @@ class SelectorService:
 
     async def stop(self) -> None:
         async with self._aggregation_lock:
-            flush_tasks = [state.flush_task for state in self._pending_by_input.values() if state.flush_task and not state.flush_task.done()]
+            pending = list(self._pending_by_input.values())
+            flush_tasks = [state.flush_task for state in pending if state.flush_task and not state.flush_task.done()]
             self._pending_by_input.clear()
         for task in flush_tasks:
             task.cancel()
+        if flush_tasks:
+            await asyncio.gather(*flush_tasks, return_exceptions=True)
+        for state in pending:
+            await self._settle(state.messages, success=False)
         await self._subscriber.unsubscribe_all()

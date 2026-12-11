@@ -1,18 +1,22 @@
 """Memory utilities."""
+from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib import import_module
+from typing import TYPE_CHECKING
+
+# Only the actual vector/graph memory backend needs these imports.
 
 from ..config import Settings, get_settings
-from ..graph import create_graph_backend
-from .hierarchical import HierarchicalMemory
-from .tiered import TieredMemory
-from .vector_store import (
-    ChromaVectorStore,
-    FaissVectorStore,
-    SimpleEmbeddingFunction,
-    VectorStore,
-    create_vector_store,
-)
+if TYPE_CHECKING:
+    from .tiered import TieredMemory
+
+_LAZY_BACKENDS = {
+    "HierarchicalMemory": "hierarchical", "TieredMemory": "tiered",
+    "ChromaVectorStore": "vector_store", "FaissVectorStore": "vector_store",
+    "SimpleEmbeddingFunction": "vector_store", "VectorStore": "vector_store",
+    "create_vector_store": "vector_store",
+}
 from .memory_lifecycle_policy import MemoryLifecyclePolicy, MemoryTier, ScoredMemoryEvent
 __all__ = [
     "HierarchicalMemory",
@@ -37,6 +41,10 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name in _LAZY_BACKENDS:
+        value = getattr(import_module(f".{_LAZY_BACKENDS[name]}", __name__), name)
+        globals()[name] = value
+        return value
     if name in {
         "extract_typed_fact_triples_from_turn",
         "build_user_fact_context",
@@ -88,6 +96,10 @@ def create_memory_backend(
     top_k: int | None = None,
 ) -> TieredMemory:
     """Return :class:`TieredMemory` configured from the provided ``Settings``."""
+    from ..graph import create_graph_backend
+    from .tiered import TieredMemory
+    from .vector_store import create_vector_store
+
     full_settings = settings or get_settings()
     settings = load_memory_settings(full_settings)
 

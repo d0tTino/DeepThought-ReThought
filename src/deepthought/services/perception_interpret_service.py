@@ -14,6 +14,7 @@ from nats.aio.msg import Msg
 from nats.js.client import JetStreamContext
 
 from ..eda.events import EventSubjects, PerceptionEmbeddingsEvent
+from ..eda.contracts import decode_payload_or_envelope
 from ..eda.publisher import Publisher, publish_enveloped
 from ..eda.subscriber import Subscriber
 from .perception.summarization import build_semantic_notes
@@ -230,9 +231,10 @@ class PerceptionInterpretService:
 
     async def _handle_interpret_request(self, msg: Msg) -> None:
         try:
-            payload = json.loads(msg.data.decode())
-            if not isinstance(payload, dict):
+            raw = json.loads(msg.data.decode())
+            if not isinstance(raw, dict):
                 raise ValueError("Interpret request payload must be an object")
+            payload, meta = decode_payload_or_envelope(EventSubjects.PERCEPTION_INTERPRET_REQUESTED, raw)
             input_id = payload.get("input_id")
             if not isinstance(input_id, str):
                 raise ValueError("Interpret request missing input_id")
@@ -260,6 +262,8 @@ class PerceptionInterpretService:
                 subject=EventSubjects.PERCEPTION_INTERPRET_RETRIEVED,
                 payload=out_payload,
                 producer="perception_interpret_service",
+                trace_id=meta.get("trace_id"),
+                causation_id=meta.get("event_id") or input_id,
             )
             self._evict(input_id)
             await msg.ack()

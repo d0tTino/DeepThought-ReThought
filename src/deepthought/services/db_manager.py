@@ -12,6 +12,10 @@ import aiosqlite
 
 from ..config import get_settings
 from ..fact_schema import make_canonical_fact
+from .discord_episode_policy import PRUNE_SQL, retention_limit
+from . import discord_memory_reset as memory_reset
+from ..memory import durable_reports
+from .discord_preferences import PREFERENCE_SCHEMA, PREFERENCE_UPSERT, RATING_SCHEMA, RATING_INSERT, STYLES
 from ..memory.graph.pipeline import triples_to_graph_objects
 from ..memory.graph.store import ConversationalGraphObject
 
@@ -62,6 +66,24 @@ class DBManager:
     """Lightweight wrapper managing a single aiosqlite connection."""
 
     CREATE_TABLE_QUERIES = [
+        PREFERENCE_SCHEMA,
+        RATING_SCHEMA,
+        """
+        CREATE TABLE IF NOT EXISTS discord_memory_episodes (
+            scope TEXT NOT NULL,
+            input_id TEXT NOT NULL,
+            text TEXT NOT NULL,
+            observed_at TEXT NOT NULL,
+            salience REAL NOT NULL,
+            PRIMARY KEY(scope, input_id)
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_discord_episodes_scope_time
+        ON discord_memory_episodes(scope, observed_at DESC, input_id DESC)
+        """,
+        durable_reports.SCHEMA,
+        memory_reset.SCHEMA,
         """
         CREATE TABLE IF NOT EXISTS interactions (
             user_id TEXT,
@@ -454,6 +476,8 @@ class DBManager:
 
     def __init__(self, db_path: str = DB_PATH) -> None:
         self.db_path = db_path
+        self._discord_episode_limit = retention_limit(os.getenv("DISCORD_EPISODE_LIMIT", "0"))
+        self._discord_consolidation = os.getenv("DISCORD_MEMORY_CONSOLIDATION", "0") == "1"
         self._db: aiosqlite.Connection | None = None
         self._initialized = False
 
@@ -850,6 +874,76 @@ class DBManager:
             (str(source_id), str(target_id)),
         )
         await self._db.commit()
+
+    async def set_discord_preference(self, scope: str, style: str, message_version: str) -> None:
+        if not scope or style not in STYLES:
+            raise ValueError("Invalid scoped preference")
+        await self.connect()
+        assert self._db is not None
+        await self._db.execute(PREFERENCE_UPSERT, (scope, style, message_version))
+        await self._db.commit()
+
+    async def get_discord_preference(self, scope: str) -> str | None:
+        await self.connect()
+        assert self._db is not None
+        async with self._db.execute(
+            "SELECT style FROM discord_response_preferences WHERE scope=?", (scope,)
+        ) as cur:
+            row = await cur.fetchone()
+        return str(row[0]) if row and row[0] in STYLES else None
+
+    async def record_discord_rating(self, scope: str, response_id: str, rating: str) -> None:
+        if not scope or not response_id or rating not in {"positive", "negative"}:
+            raise ValueError("Invalid scoped rating")
+        await self.connect()
+        assert self._db is not None
+        await self._db.execute(RATING_INSERT, (scope, response_id, rating))
+        await self._db.commit()
+
+    async def store_discord_episode(
+        self, *, scope: str, input_id: str, text: str, observed_at: str, salience: float,
+        source_message_id: str | None = None,
+    ) -> None:
+        """Persist a message exactly once within its authorized recall scope."""
+        if not scope or not input_id or not text.strip():
+            raise ValueError("Scoped episode requires scope, input ID and text")
+        await self.connect()
+        assert self._db
+        cursor = await self._db.execute(
+            memory_reset.INSERT_EPISODE,
+            (scope, input_id, text[:MAX_MEMORY_LENGTH], observed_at, salience,
+             scope, memory_reset.version(source_message_id)),
+        )
+        if self._discord_consolidation and cursor.rowcount == 1:
+            for sql, params in durable_reports.statements(scope, input_id, text, observed_at):
+                await self._db.execute(sql, params)
+        if self._discord_episode_limit:
+            await self._db.execute(PRUNE_SQL, (scope, scope, self._discord_episode_limit))
+        await self._db.commit()
+
+    async def recall_discord_episodes(
+        self, scope: str, *, limit: int = 256,
+    ) -> list[dict[str, Any]]:
+        """Load only episodes from one exact scope, newest first."""
+        if not scope or limit <= 0:
+            return []
+        await self.connect()
+        assert self._db
+        async with self._db.execute(
+            "SELECT scope, input_id, text, observed_at, salience "
+            "FROM discord_memory_episodes WHERE scope=? "
+            "ORDER BY observed_at DESC, input_id DESC LIMIT ?",
+            (scope, min(256, limit)),
+        ) as cur:
+            return [dict(row) for row in await cur.fetchall()]
+
+    async def recall_discord_reports(self, scope: str) -> list[dict[str, Any]]:
+        if not scope or not self._discord_consolidation:
+            return []
+        await self.connect()
+        assert self._db
+        async with self._db.execute(durable_reports.SELECT, (scope, durable_reports.MAX_ROWS)) as cur:
+            return [dict(row) for row in await cur.fetchall()]
 
     async def recall_user(self, user_id: int, limit: int | None = None):
         await self.connect()

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections import deque
+from collections import deque, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -18,6 +18,11 @@ from ..eda.contracts import EventEnvelope, decode_payload_or_envelope
 from ..eda.events import ContextAssembledPayload, EventSubjects
 from ..eda.publisher import Publisher
 from ..eda.subscriber import Subscriber
+from .conversation_intent import conversation_signals, is_discord_request
+from .discourse_context import scoped_window
+from .contribution_policy import explicit_silence_request
+from .discord_preferences import preference_write, STYLES
+from .memory_scope import channel_memory_key
 
 if TYPE_CHECKING:  # pragma: no cover
     from .db_manager import DBManager
@@ -46,6 +51,7 @@ class _PendingAssembly:
     provider_payloads: dict[str, dict[str, Any]] = field(default_factory=dict)
     trace_id: str | None = None
     required_providers: set[str] = field(default_factory=set)
+    requested_providers: set[str] = field(default_factory=lambda: {"memory", "social", "perception"})
     provider_deadlines: dict[str, float] = field(default_factory=dict)
     provider_received_at: dict[str, float] = field(default_factory=dict)
     provider_missing_reasons: dict[str, str | None] = field(default_factory=dict)
@@ -187,8 +193,34 @@ class ContextAssemblerService:
         self._pending: dict[str, _PendingAssembly] = {}
         self._recently_published: dict[str, _PublishedAssembly] = {}
         self._lock = asyncio.Lock()
+        self._assembly_tasks: set[asyncio.Task] = set()
+        self._completed_inputs: OrderedDict[str, None] = OrderedDict()
+        self._stopping = False
 
     async def _load_adaptation_state(self, request: dict[str, Any]) -> dict[str, Any]:
+        # Legacy adaptation is global by user; do not import it into Discord.
+        if is_discord_request(request):
+            scope = channel_memory_key(request.get("channel_id"), request.get("author_id"))
+            if not scope:
+                return {}
+            write = preference_write(request)
+            try:
+                if write:
+                    await asyncio.wait_for(
+                        self._db.set_discord_preference(*write),
+                        timeout=max(0.25, self._adaptation_state_timeout_seconds),
+                    )
+                style = await asyncio.wait_for(
+                    self._db.get_discord_preference(scope),
+                    timeout=max(0.25, self._adaptation_state_timeout_seconds),
+                )
+                state = {"discord_preference": style} if isinstance(style, str) and style in STYLES else {}
+                if write:
+                    state["preference_command_status"] = "saved" if style == write[1] else "superseded"
+                return state
+            except Exception:
+                logger.warning("Scoped preference unavailable", exc_info=True)
+                return {"preference_command_status": "unverified"} if write else {}
         principal = request.get("author_id") or request.get("user_id")
         if not isinstance(principal, str) or not principal.strip():
             return {}
@@ -309,6 +341,14 @@ class ContextAssemblerService:
             return self._QOS_PROFILES["fact_check"]
         return self._QOS_PROFILES["fast_chat"]
 
+    def _requested_providers(self, payload: dict[str, Any], profile: _QoSProfile) -> set[str]:
+        # Discord social intent is already derived from the authoritative turn
+        # in _build_context_payload. Text-only requests need no perception.
+        if (is_discord_request(payload) and not payload.get("attachments")
+                and profile.name in ("fast_chat", "fact_check")):
+            return {"memory"}
+        return set(self._PROVIDER_ORDER)
+
     def _provider_timeout_for_profile(
         self, provider: str, profile: _QoSProfile
     ) -> float:
@@ -355,6 +395,8 @@ class ContextAssemblerService:
         *,
         now: float,
     ) -> str | None:
+        if provider not in pending.requested_providers:
+            return None
         if (
             provider in pending.provider_missing_reasons
             and pending.provider_missing_reasons[provider]
@@ -385,6 +427,13 @@ class ContextAssemblerService:
             "user_id": payload.get("user_id"),
             "author_id": payload.get("author_id"),
             "channel_id": payload.get("channel_id"),
+            "guild_id": payload.get("guild_id"),
+            "discord_origin": payload.get("discord_origin") is True,
+            "participation_reason": payload.get("participation_reason"),
+            "message_id": payload.get("message_id"),
+            "thread_id": payload.get("thread_id"),
+            "conversation_window": payload.get("conversation_window"),
+            "recent_turn_summary": payload.get("recent_turn_summary"),
             "author_name": payload.get("author_name"),
             "timestamp": payload.get("timestamp"),
             "attachments": payload.get("attachments"),
@@ -397,6 +446,7 @@ class ContextAssemblerService:
         target_providers = (
             providers if providers is not None else set(self._PROVIDER_ORDER)
         )
+        publications = []
         for provider in self._PROVIDER_ORDER:
             if provider not in target_providers:
                 continue
@@ -408,11 +458,19 @@ class ContextAssemblerService:
                 trace_id=trace_id,
                 causation_id=causation_id,
             )
-            await self._publisher.publish(
+            publications.append(self._publisher.publish(
                 subject, envelope.__dict__, use_jetstream=True
-            )
+            ))
+        # Independent providers do not need sequential JetStream acknowledgements.
+        results = await asyncio.gather(*publications, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     async def _handle_input_received(self, msg: Msg) -> None:
+        pending = None
+        input_id = None
+        accepted = False
         try:
             data = json.loads(msg.data.decode())
             if not isinstance(data, dict):
@@ -426,13 +484,15 @@ class ContextAssemblerService:
                 raise ValueError("Input payload missing required fields")
 
             profile = self._classify_request_profile(payload)
+            requested = self._requested_providers(payload, profile)
+            adaptation_state = await self._load_adaptation_state(payload)
+            # Start provider deadlines after the independent preference lookup.
             loop_time = asyncio.get_running_loop().time()
             provider_deadlines = {
                 provider: loop_time
                 + self._provider_timeout_for_profile(provider, profile)
                 for provider in self._PROVIDER_ORDER
             }
-            adaptation_state = await self._load_adaptation_state(payload)
             payload["adaptation_state"] = adaptation_state
             payload["qos_profile"] = profile.name
             pending = _PendingAssembly(
@@ -442,7 +502,8 @@ class ContextAssemblerService:
                     if isinstance(envelope_meta.get("trace_id"), str)
                     else None
                 ),
-                required_providers=set(profile.required_providers),
+                required_providers=set(profile.required_providers) & requested,
+                requested_providers=requested,
                 provider_deadlines=provider_deadlines,
                 provider_missing_reasons={
                     provider: None for provider in self._PROVIDER_ORDER
@@ -450,7 +511,15 @@ class ContextAssemblerService:
                 started_at=loop_time,
             )
             async with self._lock:
+                self._purge_expired_published(loop_time)
+                if input_id in self._completed_inputs:
+                    await msg.ack()
+                    return
+                if self._stopping or input_id in self._pending or len(self._pending) >= 1024:
+                    await msg.nak()
+                    return
                 self._pending[input_id] = pending
+                accepted = True
 
             causation_id = (
                 envelope_meta.get("event_id")
@@ -461,14 +530,47 @@ class ContextAssemblerService:
                 payload,
                 trace_id=pending.trace_id,
                 causation_id=causation_id,
-                providers=set(self._PROVIDER_ORDER),
+                providers=requested,
             )
-            asyncio.create_task(self._await_and_publish(input_id))
-            await msg.ack()
-        except Exception:
-            logger.exception("Failed to process input event in ContextAssemblerService")
+            task = asyncio.create_task(self._complete_assembly(input_id, pending, msg))
+            self._assembly_tasks.add(task)
+            task.add_done_callback(self._assembly_tasks.discard)
+        except (Exception, asyncio.CancelledError) as exc:
+            if accepted:
+                async with self._lock:
+                    if self._pending.get(input_id) is pending:
+                        self._pending.pop(input_id, None)
+            logger.warning("Input context setup failed: %s", type(exc).__name__)
             if hasattr(msg, "nak") and callable(msg.nak):
                 await msg.nak()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+
+    async def _complete_assembly(self, input_id: str, pending: _PendingAssembly, msg: Msg) -> None:
+        success = False
+        try:
+            await self._await_and_publish(input_id)
+            success = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Context publication failed: %s", type(exc).__name__)
+        finally:
+            async with self._lock:
+                if self._pending.get(input_id) is pending:
+                    self._pending.pop(input_id, None)
+                if success:
+                    self._completed_inputs[input_id] = None
+                    self._completed_inputs.move_to_end(input_id)
+                    while len(self._completed_inputs) > 4096:
+                        self._completed_inputs.popitem(last=False)
+            try:
+                if success:
+                    await msg.ack()
+                else:
+                    await msg.nak()
+            except Exception as exc:
+                logger.warning("Context input settlement failed: %s", type(exc).__name__)
 
     async def _emit_context_update(
         self, input_id: str, entry: _PublishedAssembly, provider_name: str
@@ -515,6 +617,9 @@ class ContextAssemblerService:
                 self._purge_expired_published(loop_now)
                 pending = self._pending.get(input_id)
                 if pending is not None and not pending.published:
+                    if provider_name not in pending.requested_providers:
+                        await msg.ack()
+                        return
                     if (
                         pending.trace_id
                         and response_trace_id
@@ -553,6 +658,8 @@ class ContextAssemblerService:
                         recent is not None
                         and provider_name in recent.missing_at_publish
                         and recent.expires_at >= loop_now
+                        and (not recent.trace_id or not response_trace_id
+                             or recent.trace_id == response_trace_id)
                     ):
                         late_update_entry = recent
                         recent.payload = self._merge_late_provider_payload(
@@ -605,7 +712,12 @@ class ContextAssemblerService:
                 ]
         elif provider_name == "social":
             social = provider_payload.get("social_signals", provider_payload)
-            payload["social_signals"] = social if isinstance(social, dict) else {}
+            existing_social = payload.get("social_signals")
+            if isinstance(existing_social, dict) and "conversation_intent" in existing_social:
+                # Preserve authoritative turn intent and scoped settings.
+                payload["social_signals"] = existing_social
+            else:
+                payload["social_signals"] = social if isinstance(social, dict) else {}
         elif provider_name == "perception":
             payload["multimodal_interpretations"] = self._normalize_multimodal(
                 provider_payload.get("multimodal_interpretations", provider_payload)
@@ -665,6 +777,14 @@ class ContextAssemblerService:
         social_signals = social_payload.get("social_signals", social_payload)
         if not isinstance(social_signals, dict):
             social_signals = {}
+        if is_discord_request(request):
+            # The request is authoritative even if the social provider timed out.
+            intent = conversation_signals(
+                str(request.get("user_input", "")),
+                participation_reason=request.get("participation_reason"),
+            )
+            intent["explicit_silence"] = explicit_silence_request(str(request.get("user_input", "")))
+            social_signals = {"conversation_intent": intent}
         adaptation_state = (
             request.get("adaptation_state")
             if isinstance(request.get("adaptation_state"), dict)
@@ -673,11 +793,27 @@ class ContextAssemblerService:
         social_signals = self._merge_adaptation_into_social_signals(
             social_signals, adaptation_state
         )
+        if is_discord_request(request):
+            # Only the typed preference may affect Discord response style.
+            style = adaptation_state.get("discord_preference")
+            if isinstance(style, str) and style in STYLES:
+                social_signals["discord_preference"] = style
+            status = adaptation_state.get("preference_command_status")
+            if status in ("saved", "superseded", "unverified"):
+                social_signals["preference_command_status"] = status
 
         perception_payload = pending.provider_payloads.get("perception", {})
-        multimodal = self._normalize_multimodal(
-            perception_payload.get("multimodal_interpretations", perception_payload)
-        )
+        if "perception" not in pending.requested_providers or (is_discord_request(request) and not request.get("attachments") and not perception_payload):
+            # Absence of an attachment is not low-confidence visual evidence.
+            multimodal = self._normalize_multimodal({
+                "summary": "No attachment was supplied.",
+                "confidence": {"low_confidence": False},
+                "fallback": {"ask_clarifying_question": False, "reason": ""},
+            })
+        else:
+            multimodal = self._normalize_multimodal(
+                perception_payload.get("multimodal_interpretations", perception_payload)
+            )
         evidence: list[dict[str, Any]] = []
         memory_evidence = retrieved.get("evidence") if isinstance(retrieved, dict) else None
         if isinstance(memory_evidence, list):
@@ -691,7 +827,11 @@ class ContextAssemblerService:
             else None
         )
         conversation_window = []
-        for candidate in (request_window, memory_window):
+        discord_request = is_discord_request(request)
+        # A provider can return recalled facts, but cannot author the live
+        # Discord transcript or supply turns from a different channel.
+        windows = (scoped_window(request_window, request.get("channel_id")),) if discord_request else (request_window, memory_window)
+        for candidate in windows:
             if not isinstance(candidate, list):
                 continue
             for turn in candidate:
@@ -701,13 +841,15 @@ class ContextAssemblerService:
             deduped_window = []
             seen_turns: set[tuple[str, str]] = set()
             for turn in conversation_window:
+                # An absent ID and timestamp are not a shared identity.
                 key = (
                     str(turn.get("message_id") or ""),
                     str(turn.get("timestamp") or ""),
-                )
-                if key in seen_turns:
-                    continue
-                seen_turns.add(key)
+                ) if turn.get("message_id") or turn.get("timestamp") else None
+                if key is not None:
+                    if key in seen_turns:
+                        continue
+                    seen_turns.add(key)
                 deduped_window.append(turn)
             conversation_window = deduped_window[-8:]
 
@@ -715,7 +857,7 @@ class ContextAssemblerService:
         if not isinstance(recent_turn_summary, str) or not recent_turn_summary.strip():
             memory_summary = (
                 retrieved.get("recent_turn_summary")
-                if isinstance(retrieved, dict)
+                if isinstance(retrieved, dict) and not discord_request
                 else None
             )
             recent_turn_summary = (
@@ -766,7 +908,8 @@ class ContextAssemblerService:
                 missing.append(provider)
                 missing_reasons[provider] = missing_reason
             provider_timings[provider] = {
-                "deadline_offset_ms": deadline_offset_ms,
+                "requested": provider in pending.requested_providers,
+                "deadline_offset_ms": deadline_offset_ms if provider in pending.requested_providers else None,
                 "received_offset_ms": received_offset_ms,
                 "timed_out": missing_reason == "timeout",
                 "missing_reason": missing_reason,
@@ -800,6 +943,7 @@ class ContextAssemblerService:
             "missing_providers": missing,
             "provider_missing_reasons": missing_reasons,
             "required_providers": required_providers,
+            "requested_providers": [p for p in self._PROVIDER_ORDER if p in pending.requested_providers],
             "missing_reasons": missing_reasons,
             "quality_score": max(0.0, min(1.0, quality_score)),
             "window_ms": int(self._wait_window_seconds * 1000),
@@ -883,9 +1027,13 @@ class ContextAssemblerService:
                     for p in pending.required_providers
                     if p not in pending.provider_payloads
                 )
-                sleep_for = max(0.001, min(0.01, next_deadline - now))
+                sleep_for = max(0.001, next_deadline - now)
+                pending.event.clear()
 
-            await asyncio.sleep(sleep_for)
+            try:
+                await asyncio.wait_for(pending.event.wait(), timeout=sleep_for)
+            except TimeoutError:
+                pass
 
         async with self._lock:
             pending = self._pending.get(input_id)
@@ -900,13 +1048,7 @@ class ContextAssemblerService:
             missing = set(
                 payload_dict.get("confidence", {}).get("missing_providers", [])
             )
-            self._recently_published[input_id] = _PublishedAssembly(
-                payload=payload_dict,
-                trace_id=pending.trace_id,
-                expires_at=loop.time() + self._late_arrival_window_seconds,
-                missing_at_publish=missing,
-            )
-            del self._pending[input_id]
+            # Keep the pending route reserved until initial context publication succeeds.
 
         envelope = EventEnvelope.build(
             subject=EventSubjects.CONTEXT_ASSEMBLED,
@@ -916,39 +1058,73 @@ class ContextAssemblerService:
             causation_id=input_id,
         )
         await self._publisher.publish(
-            EventSubjects.CONTEXT_ASSEMBLED, envelope.__dict__, use_jetstream=True
+            EventSubjects.CONTEXT_ASSEMBLED, envelope.__dict__, use_jetstream=True, timeout=10.0
         )
+        async with self._lock:
+            self._purge_expired_published(loop.time())
+            self._recently_published[input_id] = _PublishedAssembly(
+                payload=payload_dict, trace_id=pending.trace_id,
+                expires_at=loop.time() + self._late_arrival_window_seconds,
+                missing_at_publish=missing,
+            )
+            while len(self._recently_published) > 1024:
+                self._recently_published.pop(next(iter(self._recently_published)))
 
     async def start(self, durable_name: str = "context_assembler") -> bool:
+        self._stopping = False
+
+        async def memory_response(msg: Msg) -> None:
+            await self._handle_provider_response(msg, "memory")
+
+        async def social_response(msg: Msg) -> None:
+            await self._handle_provider_response(msg, "social")
+
+        async def perception_response(msg: Msg) -> None:
+            await self._handle_provider_response(msg, "perception")
+
         try:
-            await self._subscriber.subscribe(
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.INPUT_RECEIVED,
                 handler=self._handle_input_received,
                 use_jetstream=True,
                 durable=f"{durable_name}_input",
-            )
-            await self._subscriber.subscribe(
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.MEMORY_RETRIEVED,
-                handler=lambda msg: self._handle_provider_response(msg, "memory"),
+                handler=memory_response,
                 use_jetstream=True,
                 durable=f"{durable_name}_memory",
-            )
-            await self._subscriber.subscribe(
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.SOCIAL_SIGNALS_RETRIEVED,
-                handler=lambda msg: self._handle_provider_response(msg, "social"),
+                handler=social_response,
                 use_jetstream=True,
                 durable=f"{durable_name}_social",
-            )
-            await self._subscriber.subscribe(
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
+            if not await self._subscriber.subscribe(
                 subject=EventSubjects.PERCEPTION_INTERPRET_RETRIEVED,
-                handler=lambda msg: self._handle_provider_response(msg, "perception"),
+                handler=perception_response,
                 use_jetstream=True,
                 durable=f"{durable_name}_perception",
-            )
+            ):
+                await self._subscriber.unsubscribe_all()
+                return False
             return True
         except nats.errors.Error:
             logger.exception("Failed to start ContextAssemblerService")
             return False
 
     async def stop(self) -> None:
+        self._stopping = True
         await self._subscriber.unsubscribe_all()
+        tasks = list(self._assembly_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)

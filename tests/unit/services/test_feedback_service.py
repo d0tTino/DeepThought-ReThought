@@ -14,6 +14,10 @@ class DummyDB:
         self.confidence_calls = []
         self.feedback_rows = []
         self.adaptation_profiles = {}
+        self.ratings = {}
+
+    async def record_discord_rating(self, scope, response_id, rating):
+        self.ratings.setdefault((scope, response_id), rating)
 
     async def adjust_affinity(self, user_id, delta):
         self.affinity_calls.append((user_id, delta))
@@ -201,3 +205,24 @@ def test_feedback_subjects_are_canonicalized():
     assert EventSubjects.CORRECTION_SIGNAL.endswith(".v1")
     assert EventSubjects.DISCORD_FEEDBACK_SIGNAL.endswith(".v1")
     assert EventSubjects.USER_SUMMARY_REFRESH.endswith(".v1")
+
+
+@pytest.mark.asyncio
+async def test_discord_feedback_handler_never_changes_global_adaptation():
+    from deepthought.services.memory_scope import channel_memory_key
+
+    service = FeedbackService(nats_client=None, js_context=None, db_manager=DummyDB())
+    service._publisher = DummyPublisher()
+    metadata = {"delivery_verified": True, "channel_id": "public", "recipient_id": "alice"}
+    for actor, signal_type in (("bob", "scoped_rating"), ("alice", "reaction"),
+                               ("alice", "scoped_rating"), ("alice", "scoped_rating")):
+        msg = DummyMsg({"signal_type": signal_type, "signal": "positive",
+                        "message_id": "reply-1", "author_id": actor, "metadata": metadata,
+                        "confidence": 1.0})
+        await service._handle_discord_feedback_signal(msg)
+        assert msg.acked
+    assert service._db.ratings == {(channel_memory_key("public", "alice"), "reply-1"): "positive"}
+    assert not service._db.affinity_calls
+    assert not service._db.confidence_calls
+    assert not service._db.adaptation_profiles
+    assert not service._db.feedback_rows

@@ -248,7 +248,12 @@ def validate_response_candidates_payload(data: Dict[str, Any]) -> Dict[str, Any]
 
 
 def validate_response_ranked_payload(data: Dict[str, Any]) -> Dict[str, Any]:
-    _expect_type(data, "final_response", str)
+    response = _expect_type(data, "final_response", str)
+    disposition = data.get("disposition", "respond")
+    if disposition not in ("respond", "abstain"):
+        raise ValueError("Invalid response disposition")
+    if disposition == "abstain" and (response or not isinstance(data.get("abstention_reason"), str) or not data["abstention_reason"].strip()):
+        raise ValueError("Abstention requires empty response and a reason")
     for optional_text_field in ("reply_to_message_id", "thread_id"):
         value = data.get(optional_text_field)
         if value is not None and not isinstance(value, str):
@@ -305,7 +310,7 @@ def decode_payload_or_envelope(subject: str, data: Dict[str, Any]) -> tuple[Dict
     """
 
     if "payload" in data and "schema_version" in data:
-        envelope = validate_envelope(data)
+        envelope = validate_cross_service_envelope(subject, data)
         payload = decode_payload(subject, envelope.payload)
         return payload, {
             "event_id": envelope.event_id,

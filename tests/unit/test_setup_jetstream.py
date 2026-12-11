@@ -24,10 +24,12 @@ class DummyJetStream:
         self.update_called = False
         self.add_error = add_error
         self.last_config = None
+        self.configs = {}
 
     async def add_stream(self, config):
         self.add_called = True
         self.last_config = config
+        self.configs[config.name] = config
         if self.add_error:
             raise Exception("exists")
         return DummyStream(config=config)
@@ -35,7 +37,12 @@ class DummyJetStream:
     async def update_stream(self, config):
         self.update_called = True
         self.last_config = config
+        self.configs[config.name] = config
         return DummyStream(config=config)
+
+
+    async def add_consumer(self, stream, config):
+        return SimpleNamespace()
 
 
 class DummyNATS:
@@ -83,8 +90,8 @@ async def test_setup_creates_stream_config(monkeypatch):
     await sj.setup_jetstream()
 
     assert js.last_config is not None
-    assert js.last_config.name == "deepthought_events"
-    assert js.last_config.subjects == ["dtr.>"]
+    assert js.configs["deepthought_events"].subjects == sj.GENERAL_SUBJECTS
+    assert js.configs["PERCEPTION"].subjects == ["dtr.perception.>"]
 
 
 @pytest.mark.asyncio
@@ -111,8 +118,8 @@ async def test_setup_updates_stream_config(monkeypatch):
     await sj.setup_jetstream()
 
     assert js.last_config is not None
-    assert js.last_config.name == "deepthought_events"
-    assert js.last_config.subjects == ["dtr.>"]
+    assert js.configs["deepthought_events"].subjects == sj.GENERAL_SUBJECTS
+    assert js.configs["PERCEPTION"].subjects == ["dtr.perception.>"]
 
 
 @pytest.mark.asyncio

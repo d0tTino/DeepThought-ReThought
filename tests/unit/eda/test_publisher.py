@@ -94,8 +94,20 @@ async def test_publish_enveloped_builds_required_envelope_metadata():
     )
 
     assert js.attempts == 2
-    assert js.last_subject == "dtr.social.signals.retrieved"
+    assert js.last_subject == "dtr.social.signals.retrieved.v1"
+    assert js.last_payload["subject"] == js.last_subject
     assert js.last_payload["trace_id"]
     assert js.last_payload["event_id"]
     assert js.last_payload["causation_id"]
     assert js.last_payload["payload"]["input_id"] == "in-1"
+
+
+@pytest.mark.asyncio
+async def test_publish_failure_logs_do_not_include_payload_or_exception_text(caplog):
+    js = StubJS()
+    js.publish = AsyncMock(side_effect=RuntimeError("PRIVATE_EXCEPTION"))
+    with pytest.raises(RuntimeError):
+        await Publisher(StubNATS(), js).publish("sub", {"text": "PRIVATE_PAYLOAD"}, retries=1)
+    assert "PRIVATE_PAYLOAD" not in caplog.text
+    assert "PRIVATE_EXCEPTION" not in caplog.text
+    assert "RuntimeError" in caplog.text

@@ -56,6 +56,8 @@ sequenceDiagram
 
 The canonical runtime entrypoint is `src/deepthought/runtime/discord_gateway_app.py`, exposed via `dtrt run discord-gateway` (and `dtrt-discord-gateway`). The project-root `bot.py` wrapper now delegates to this same runtime path, so all default launch modes emit `INPUT_RECEIVED` and receive final replies on `RESPONSE_RANKED` through the same graph: `discord_gateway -> cognitive_core/social_graph/perception/perception_interpret -> context_assembler -> llm_remote -> selector -> discord_gateway`. Heuristic responders can be enabled as auxiliary candidate producers, but they are no longer part of the default user-facing topology.
 
+Recent Discord conversation windows are keyed exclusively by the actual message channel ID (including DM and thread channels). An attached thread on a parent message is not the message's delivery channel. Missing channel IDs produce single-turn context; the in-memory store has bounded channel and per-channel capacity. This boundary does not yet isolate durable vector, relational, graph or social memory; those require a separate authorization-aware migration before broad deployment.
+
 Feedback adaptation is part of the default production DAG and should be deployed with durable subscriptions for `RESPONSE_RANKED`, `OUTCOME_SIGNAL`, and `CORRECTION_SIGNAL` as documented in [`examples/orchestrator.yml`](../examples/orchestrator.yml).
 
 

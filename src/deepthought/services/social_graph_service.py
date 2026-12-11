@@ -10,6 +10,8 @@ from nats.js.client import JetStreamContext
 
 from ..perception.social_perception import analyze as analyze_social
 from ..eda.events import EventSubjects
+from ..eda.contracts import decode_payload_or_envelope
+from .conversation_intent import conversation_signals, is_discord_request
 from ..eda.publisher import publish_enveloped
 from .base import BaseService
 from .db_manager import DBManager
@@ -53,9 +55,33 @@ class SocialGraphService(BaseService):
     async def _handle_social_signals_requested(self, msg: Msg) -> None:
         """Respond to SOCIAL_SIGNALS_REQUESTED with context and telemetry events."""
         try:
-            data = json.loads(msg.data.decode())
+            raw = json.loads(msg.data.decode())
+            if not isinstance(raw, dict):
+                raise ValueError("Social request must be an object")
+            data, meta = decode_payload_or_envelope(EventSubjects.SOCIAL_SIGNALS_REQUESTED, raw)
             enriched = self._input_enrichment.parse_input_received_data(data, headers=getattr(msg, "headers", None))
             logger.info("SocialGraphService received input %s", enriched.input_id)
+            if is_discord_request(data):
+                signals = conversation_signals(
+                    enriched.user_input,
+                    participation_reason=data.get("participation_reason"),
+                )
+                await publish_enveloped(
+                    self._publisher,
+                    subject=EventSubjects.SOCIAL_SIGNALS_RETRIEVED,
+                    payload={
+                        "input_id": enriched.input_id,
+                        "user_id": enriched.user_id,
+                        "author_id": enriched.author_id,
+                        "channel_id": enriched.channel_id,
+                        "social_signals": {"conversation_intent": signals},
+                    },
+                    producer="social_graph_service",
+                    trace_id=meta.get("trace_id"),
+                    causation_id=meta.get("event_id") or enriched.input_id,
+                )
+                await msg.ack()
+                return
             try:
                 perception = analyze_social(enriched.user_input)
             except Exception as exc:  # pragma: no cover - defensive
@@ -167,12 +193,16 @@ class SocialGraphService(BaseService):
                 subject=EventSubjects.SOCIAL_UPDATED,
                 payload=social_update,
                 producer="social_graph_service",
+                trace_id=meta.get("trace_id"),
+                causation_id=meta.get("event_id") or enriched.input_id,
             )
             await publish_enveloped(
                 self._publisher,
                 subject=EventSubjects.SOCIAL_SIGNALS_RETRIEVED,
                 payload=social_snapshot,
                 producer="social_graph_service",
+                trace_id=meta.get("trace_id"),
+                causation_id=meta.get("event_id") or enriched.input_id,
             )
             if hasattr(msg, "ack") and callable(msg.ack):
                 await msg.ack()

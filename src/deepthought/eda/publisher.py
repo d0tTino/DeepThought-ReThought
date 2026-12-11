@@ -57,9 +57,8 @@ class Publisher:
         else:
             data = str(payload).encode()
 
-        payload_summary = str(payload)
-        if len(payload_summary) > 100:
-            payload_summary = payload_summary[:97] + "..."
+        # Failure logging must not persist message bodies or exception text.
+        payload_size = len(data)
 
         last_error: Exception | None = None
         for attempt in range(1, retries + 1):
@@ -74,14 +73,14 @@ class Publisher:
                 return None
             except NATS_TIMEOUT_ERROR as err:
                 last_error = err
-                logger.warning("Publish timeout for '%s' with payload %s: %s", subject, payload_summary, err)
+                logger.warning("Publish timeout for '%s' (%s bytes; %s)", subject, payload_size, type(err).__name__)
             except Exception as err:
                 last_error = err
                 logger.warning(
-                    "Failed to publish to '%s' with payload %s: %s",
+                    "Failed to publish to '%s' (%s bytes; %s)",
                     subject,
-                    payload_summary,
-                    err,
+                    payload_size,
+                    type(err).__name__,
                 )
             if attempt < retries:
                 await asyncio.sleep(min(0.1 * attempt, 1.0))

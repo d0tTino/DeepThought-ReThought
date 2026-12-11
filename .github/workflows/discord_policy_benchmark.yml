@@ -1,0 +1,54 @@
+name: Discord policy benchmark
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  policy-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Static syntax check of Python source
+        run: python -m compileall -q src/deepthought/services src/deepthought/runtime src/deepthought/modules/llm_remote.py
+      - name: Evaluate deterministic conversational behavior
+        run: python -I tools/discord_policy_eval.py
+      - name: Test scoped preference and rating storage
+        run: python -I tests/interaction_samples/test_discord_preferences.py
+      - name: Test durable commitment lifecycle
+        run: python -I tests/interaction_samples/test_discord_commitments.py
+      - name: Test scoped opportunity discovery
+        run: python -I tests/interaction_samples/test_commitment_discovery.py
+      - name: Test advisory semantic planning
+        run: python -I tests/interaction_samples/test_commitment_semantic_planning.py
+      - name: Test public repository research boundaries
+        run: python -I tests/interaction_samples/test_commitment_research.py
+      - name: Test commit-pinned investigations and citation validation
+        run: python -I tests/interaction_samples/test_commitment_investigation.py
+      - name: Test iterative research and evidence revision
+        run: python tests/interaction_samples/test_commitment_followup.py
+      - name: Test natural-language task interface and confirmation
+        run: python -I tests/interaction_samples/test_commitment_conversation.py
+      - name: Install minimal gateway test dependencies
+        run: python -m pip install pytest==7.4.2 pytest-asyncio==0.23.8 nats-py==2.6.0 aiohttp==3.11.18 pydantic==2.10.6 pydantic-settings==2.8.1
+      - name: Exercise real gateway and selector with mocked transports
+        run: python tools/run_discord_gateway_tests.py
+      - name: Inventory synthetic intellectual quality benchmark
+        run: python tools/intellectual_quality_eval.py
+      - name: Export behavioral report
+        if: always()
+        run: python -I tools/discord_policy_eval.py --json > discord-policy-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: discord-policy-report
+          path: discord-policy-report.json

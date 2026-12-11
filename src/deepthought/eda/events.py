@@ -158,6 +158,8 @@ class InputReceivedPayload(EventPayload):
     attachments: Optional[list[AttachmentDescriptor]] = None
     conversation_window: list[Dict[str, Any]] = field(default_factory=list)
     recent_turn_summary: Optional[str] = None
+    discord_origin: bool = False
+    participation_reason: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "InputReceivedPayload":
@@ -176,6 +178,8 @@ class InputReceivedPayload(EventPayload):
             "reference_message_id": data.get("reference_message_id"),
             "thread_id": data.get("thread_id"),
             "recent_turn_summary": data.get("recent_turn_summary"),
+            "discord_origin": data.get("discord_origin") is True,
+            "participation_reason": data.get("participation_reason"),
         }
         conversation_window = data.get("conversation_window")
         normalized["conversation_window"] = conversation_window if isinstance(conversation_window, list) else []
@@ -329,6 +333,8 @@ class ResponseRankedPayload(EventPayload):
     thread_id: Optional[str] = None
     interaction_policy: Optional[Dict[str, Any]] = None
     candidates: list[ResponseCandidate] = field(default_factory=list)
+    disposition: str = "respond"
+    abstention_reason: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ResponseRankedPayload":
@@ -343,6 +349,8 @@ class ResponseRankedPayload(EventPayload):
         ]
         return cls(
             final_response=data["final_response"],
+            disposition=data.get("disposition", "respond"),
+            abstention_reason=data.get("abstention_reason"),
             input_id=data.get("input_id"),
             user_id=data.get("user_id"),
             channel_id=data.get("channel_id"),

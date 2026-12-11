@@ -38,6 +38,9 @@ from ..search import OfflineSearch
 from .base import BaseService
 from .db_manager import DBManager
 from .input_enrichment_service import InputEnrichmentService
+from .memory_scope import PREFIX, channel_memory_key, requires_channel_scope
+from .discord_preferences import preference_command
+from ..memory.scoped_recall import recall_episodes
 
 logger = logging.getLogger(__name__)
 
@@ -618,80 +621,138 @@ class CognitiveCoreService(BaseService):
             logger.info("CognitiveCoreService received input %s", input_id)
 
             resolved_user_id = enriched.resolved_user_id
+            scoped = requires_channel_scope(decoded_payload) or channel_id is not None
+            memory_key = (
+                channel_memory_key(channel_id, author_id or user_id)
+                if scoped else resolved_user_id
+            )
+            if not scoped and memory_key.startswith(PREFIX):
+                raise ValueError("Reserved Discord memory namespace")
             turn_timestamp = datetime.now(timezone.utc).isoformat()
-            self._memory.store_interaction(user_input)
-            self._ingest_with_lifecycle(
-                user_id=str(resolved_user_id),
-                text=user_input,
-                input_id=input_id,
-                timestamp=turn_timestamp,
-            )
-            scored = self._lifecycle_policy.score_event(user_input)
-            db_topic = f"tier:{scored.tier}"
-            await self._db.store_memory(resolved_user_id, user_input, topic=db_topic)
-            multimodal_memory_payload = _build_multimodal_memory_payload(
-                input_id=input_id,
-                user_id=str(resolved_user_id),
-                channel_id=channel_id,
-                timestamp=turn_timestamp,
-                attachments=attachments,
-                multimodal_interpretations=multimodal_interpretations,
-            )
-            if multimodal_memory_payload is not None and hasattr(self._db, "store_multimodal_memory"):
-                await self._db.store_multimodal_memory(multimodal_memory_payload)
+            recall_evidence: list[dict[str, Any]] = []
+            if scoped:
+                # Fail closed: shared vector and graph backends have no audience
+                # authorization contract yet. Preserve scoped SQL continuity.
+                db_facts: List[str] = []
+                memory_facts: List[str] = []
+                vector_facts: List[str] = []
+                multimodal_memories: list[dict[str, Any]] = []
+                multimodal_facts: List[str] = []
+                graph_facts: List[str] = []
+                graph_evidence_bundles: dict[str, Any] = {}
+                if memory_key is not None:
+                    scored = self._lifecycle_policy.score_event(user_input)
+                    if user_input.strip() and preference_command(user_input) is None:
+                        await self._db.store_discord_episode(
+                            scope=memory_key, input_id=input_id, text=user_input,
+                            observed_at=turn_timestamp, salience=scored.salience,
+                            source_message_id=decoded_payload.get("message_id"),
+                        )
+                    rows = await self._db.recall_discord_episodes(memory_key)
+                    durable_rows = await self._db.recall_discord_reports(memory_key) if hasattr(self._db, "recall_discord_reports") else []
+                    db_facts, graph_facts, recall_evidence = recall_episodes(
+                        rows, scope=memory_key, query=user_input,
+                        exclude_input_id=input_id,
+                        limit=min(self._top_k, self._retrieval_policy.durable_user_facts),
+                        extract=extract_typed_fact_triples_from_turn,
+                        durable_rows=durable_rows,
+                    )
+                    multimodal_payload = _build_multimodal_memory_payload(
+                        input_id=input_id,
+                        user_id=memory_key,
+                        channel_id=channel_id,
+                        timestamp=turn_timestamp,
+                        attachments=attachments,
+                        multimodal_interpretations=multimodal_interpretations,
+                    )
+                    if multimodal_payload is not None and hasattr(self._db, "store_multimodal_memory"):
+                        await self._db.store_multimodal_memory(multimodal_payload)
+                    if hasattr(self._db, "recall_multimodal_memories"):
+                        rows = await self._db.recall_multimodal_memories(
+                            memory_key, channel_id=channel_id, limit=self._top_k
+                        )
+                        multimodal_memories = [
+                            row for row in rows
+                            if row.get("channel_id") == channel_id
+                            and row.get("user_id") == memory_key
+                        ]
+                    multimodal_facts = self._normalize_fact_entries(
+                        _multimodal_memory_to_fact_snippets(multimodal_memories)
+                    )
+            else:
+                self._memory.store_interaction(user_input)
+                self._ingest_with_lifecycle(
+                    user_id=str(resolved_user_id),
+                    text=user_input,
+                    input_id=input_id,
+                    timestamp=turn_timestamp,
+                )
+                scored = self._lifecycle_policy.score_event(user_input)
+                db_topic = f"tier:{scored.tier}"
+                await self._db.store_memory(resolved_user_id, user_input, topic=db_topic)
+                multimodal_memory_payload = _build_multimodal_memory_payload(
+                    input_id=input_id,
+                    user_id=str(resolved_user_id),
+                    channel_id=channel_id,
+                    timestamp=turn_timestamp,
+                    attachments=attachments,
+                    multimodal_interpretations=multimodal_interpretations,
+                )
+                if multimodal_memory_payload is not None and hasattr(self._db, "store_multimodal_memory"):
+                    await self._db.store_multimodal_memory(multimodal_memory_payload)
 
-            extracted_triples = extract_typed_fact_triples_from_turn(
-                user_id=str(resolved_user_id),
-                message=user_input,
-                timestamp=turn_timestamp,
-                source_id=input_id,
-            )
-            if extracted_triples:
-                enriched_triples = []
-                for triple in extracted_triples:
-                    attrs = dict(triple.get("attributes", {}))
-                    attrs.setdefault("memory_tier", str(scored.tier))
-                    attrs.setdefault("salience", scored.salience)
-                    if scored.reason_tags:
-                        attrs.setdefault("salience_reasons", list(scored.reason_tags))
-                    enriched_triples.append({**triple, "attributes": attrs})
-                graph_objects = triples_to_graph_objects(
-                    enriched_triples,
+                extracted_triples = extract_typed_fact_triples_from_turn(
+                    user_id=str(resolved_user_id),
+                    message=user_input,
                     timestamp=turn_timestamp,
                     source_id=input_id,
                 )
-                ingest_graph_objects(graph_objects, self._graph_memory)
+                if extracted_triples:
+                    enriched_triples = []
+                    for triple in extracted_triples:
+                        attrs = dict(triple.get("attributes", {}))
+                        attrs.setdefault("memory_tier", str(scored.tier))
+                        attrs.setdefault("salience", scored.salience)
+                        if scored.reason_tags:
+                            attrs.setdefault("salience_reasons", list(scored.reason_tags))
+                        enriched_triples.append({**triple, "attributes": attrs})
+                    graph_objects = triples_to_graph_objects(
+                        enriched_triples,
+                        timestamp=turn_timestamp,
+                        source_id=input_id,
+                    )
+                    ingest_graph_objects(graph_objects, self._graph_memory)
 
-            memory_facts = self._memory.retrieve_context(user_input) if self._memory else []
-            vector_facts: List[str] = []
-            if self._search:
-                try:
-                    vector_facts = self._search.search(user_input, limit=self._top_k)
-                except Exception:  # pragma: no cover - defensive
-                    logger.error("Offline search failed", exc_info=True)
+                memory_facts = self._memory.retrieve_context(user_input) if self._memory else []
+                vector_facts: List[str] = []
+                if self._search:
+                    try:
+                        vector_facts = self._search.search(user_input, limit=self._top_k)
+                    except Exception:  # pragma: no cover - defensive
+                        logger.error("Offline search failed", exc_info=True)
 
-            self.run_consolidation_cycle()
-            db_facts = await self._db_context(
-                resolved_user_id=resolved_user_id, channel_id=channel_id
-            )
-            multimodal_memories = []
-            if hasattr(self._db, "recall_multimodal_memories"):
-                multimodal_memories = await self._db.recall_multimodal_memories(
-                    resolved_user_id, channel_id=channel_id, limit=self._top_k
+                self.run_consolidation_cycle()
+                db_facts = await self._db_context(
+                    resolved_user_id=resolved_user_id, channel_id=channel_id
                 )
-            multimodal_facts = self._normalize_fact_entries(
-                _multimodal_memory_to_fact_snippets(multimodal_memories)
-            )
-            graph_facts, graph_evidence_bundles = self._prioritized_graph_facts(
-                str(resolved_user_id), user_input
-            )
+                multimodal_memories = []
+                if hasattr(self._db, "recall_multimodal_memories"):
+                    multimodal_memories = await self._db.recall_multimodal_memories(
+                        resolved_user_id, channel_id=channel_id, limit=self._top_k
+                    )
+                multimodal_facts = self._normalize_fact_entries(
+                    _multimodal_memory_to_fact_snippets(multimodal_memories)
+                )
+                graph_facts, graph_evidence_bundles = self._prioritized_graph_facts(
+                    str(resolved_user_id), user_input
+                )
 
             recent_turns = self._recent_episodic_turns(
                 conversation_window=conversation_window,
                 user_input=user_input,
             )
             durable_user_facts = self._normalize_fact_entries(
-                [*db_facts, *multimodal_facts, *memory_facts, *vector_facts]
+                [*multimodal_facts, *db_facts, *memory_facts, *vector_facts]
             )
             topic_memory = self._normalize_fact_entries(graph_facts)
             continuity_summaries = self._channel_thread_continuity(
@@ -727,6 +788,7 @@ class CognitiveCoreService(BaseService):
                     "recent_turn_summary": recent_turn_summary,
                     "multimodal_memories": multimodal_memories[: self._top_k],
                     "graph_evidence_bundles": graph_evidence_bundles,
+                    "evidence": recall_evidence,
                 },
                 user_input=user_input,
                 input_id=input_id,
