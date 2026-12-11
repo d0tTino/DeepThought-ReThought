@@ -428,3 +428,20 @@ The actual ranked event still contains response text and operational data;
 existing logs/events are not retroactively deleted. Other telemetry and
 memory retention need a separate audit. Hosted tests now include scoped recall
 and publisher alongside gateway and selector.
+
+
+## Checkpoint 24: temporal precedence for explicit personal reports
+
+The scoped recall ranker recognizes narrow single-valued first-person favorite
+and preferred-name reports, including explicit "actually" and "is now"
+corrections. It compares timezone-aware timestamps within the bounded
+same-scope recall window. A newer explicit report receives precedence for
+a current slot query; older different values are excluded from that query
+but retained in storage and available for historical questions. Equal-time
+conflicts are labeled unresolved, not ordered by arbitrary input IDs.
+Temporary, multi-valued, hypothetical and unparseable-date reports cannot
+establish supersession. Other facts remain ordinary reported hypotheses.
+The model prompt distinguishes current reported values from historical and
+unresolved reports. This is a narrow lexical policy, not general temporal
+reasoning, retraction, or a deletion mechanism. Tests use the real extractor
+and include scope, history, equal timestamps, temporary and multi-valued cases.
